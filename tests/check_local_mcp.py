@@ -58,7 +58,7 @@ async def scenario(args):
 
                     async def call(name, arguments):
                         result = await asyncio.wait_for(session.call_tool(name, arguments), timeout=45)
-                        assert not result.isError
+                        assert not result.is_error
                         return json.loads(result.content[0].text)
 
                     started = time.monotonic()

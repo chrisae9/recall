@@ -51,6 +51,13 @@ its result; an old successful run does not establish current capture freshness.
 
 Launch `.venv/bin/recall --data-dir demo-state/local mcp` as a stdio MCP server. It exposes only `search`, `context`, and `status`; capture and administrative maintenance are separate CLI operations. The MCP adapter returns one bounded text payload per tool call to avoid duplicating evidence in structured and text outputs.
 
+The MCP extra uses the Python SDK 2.3 release line. Stdio clients may use
+modern `server/discover` or legacy `initialize`. Keep automatic negotiation
+enabled. The offline test runs both handshakes independently and checks all
+three read-only tools, response encoding and immutable citation expansion.
+Existing clients need to reconnect after an upgrade. No catalog migration
+or network transport change is required.
+
 Pass the calling thread ID as `current_session_id` on MCP searches. It takes
 precedence over `CODEX_THREAD_ID` in the server environment, which a shared host
 may omit or retain from another thread. The response reports

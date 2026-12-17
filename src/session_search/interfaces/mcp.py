@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -22,14 +22,14 @@ OutputBudget = Annotated[int, Field(
 )]
 
 
-def create_mcp(data_dir: Path, client: Client | None = None, provider=None) -> FastMCP:
+def create_mcp(data_dir: Path, client: Client | None = None, provider=None) -> MCPServer:
     from session_search.core.embeddings import LocalEmbedder
     if isinstance(provider, LocalEmbedder):
         from session_search.core.local_worker import IsolatedLocalEmbedder
         provider = IsolatedLocalEmbedder(provider)
-    server = FastMCP("recall")
-    annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
-                                  idempotentHint=True, openWorldHint=client is not None)
+    server = MCPServer("recall")
+    annotations = ToolAnnotations(read_only_hint=True, destructive_hint=False,
+                                  idempotent_hint=True, open_world_hint=client is not None)
 
     capacity = asyncio.BoundedSemaphore(8)
 

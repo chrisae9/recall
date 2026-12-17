@@ -20,7 +20,7 @@ session-search = "session_search.interfaces.cli:main"
 
 [project.optional-dependencies]
 server = ["fastapi>=0.162.2", "uvicorn>=0.54.0"]
-mcp = ["mcp>=1.30.0,<2"]
+mcp = ["mcp>=2.3.0,<2.4"]
 embeddings = ["numpy>=1.26"]
 local = ["llama-cpp-python>=0.3.36", "numpy>=1.26"]
 

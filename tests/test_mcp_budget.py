@@ -4,7 +4,7 @@ import asyncio
 import json
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from session_search.interfaces.mcp import create_mcp
 
@@ -25,12 +25,12 @@ class RecordingClient:
 def test_budget_contract_is_discoverable(tmp_path, name, default):
     tools = asyncio.run(create_mcp(tmp_path).list_tools())
     tool = next(tool for tool in tools if tool.name == name)
-    budget = tool.inputSchema['properties']['budget']
+    budget = tool.input_schema['properties']['budget']
     assert budget['type'] == 'integer'
     assert budget['minimum'] == 1024
     assert budget['maximum'] == 65536
     assert budget['default'] == default
-    assert 'budget' not in tool.inputSchema.get('required', [])
+    assert 'budget' not in tool.input_schema.get('required', [])
     for description in (budget['description'], tool.description):
         assert 'UTF-8' in description
         assert 'metadata' in description
@@ -59,5 +59,5 @@ def test_valid_budget_and_defaults_bound_utf8_output(tmp_path, name, args, defau
     result = asyncio.run(server.call_tool(name, supplied))
     assert len(client.calls) == 1
     assert client.calls[0][0] == name
-    assert len(result[0].text.encode('utf-8')) <= (default if budget is None else budget)
-    assert json.loads(result[0].text)['truncated'] is True
+    assert len(result.content[0].text.encode('utf-8')) <= (default if budget is None else budget)
+    assert json.loads(result.content[0].text)['truncated'] is True

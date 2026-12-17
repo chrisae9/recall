@@ -97,7 +97,7 @@ def test_real_stdio_mcp_returns_cited_evidence(tmp_path):
                 tools = await client.list_tools()
                 assert {tool.name for tool in tools.tools} == {"search", "context", "status"}
                 answer = await client.call_tool("search", {"text": "recovery"})
-                assert not answer.isError
+                assert not answer.is_error
                 payload = json.loads(answer.content[0].text)
                 assert payload["results"][0]["citation"]["session_id"] == "example"
 
