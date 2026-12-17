@@ -41,7 +41,7 @@ def serve(source: str, root: Path):
         (root / 'network-attempts.json').write_text(json.dumps(attempts))
 
 
-async def scenario(source: str, root: Path):
+async def scenario(source: str, root: Path, *, modern: bool):
     sys.path.insert(0, source)
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -55,15 +55,23 @@ async def scenario(source: str, root: Path):
     with (root / 'server-stderr.log').open('w') as errors:
         async with stdio_client(server, errlog=errors) as (read, write):
             async with ClientSession(read, write) as session:
-                handshake = await session.initialize()
-                assert handshake.serverInfo.name == "recall"
+                if modern:
+                    # discover() propagates unsupported-method errors. Auto mode
+                    # could silently pass via the legacy initialize path.
+                    result = await session.discover()
+                    assert session.protocol_version in result.supported_versions
+                    assert session.server_info.name == "recall"
+                else:
+                    handshake = await session.initialize()
+                    assert handshake.server_info.name == "recall"
                 listed = await session.list_tools()
                 assert {tool.name for tool in listed.tools} == {'search', 'context', 'status'}
-                assert all(tool.annotations.readOnlyHint for tool in listed.tools)
+                assert all(tool.annotations.read_only_hint for tool in listed.tools)
 
                 async def call(name, args):
                     response = await session.call_tool(name, args)
-                    assert not response.isError
+                    assert not response.is_error
+                    assert len(response.content) == 1 and response.structured_content is None
                     return json.loads(response.content[0].text)
 
                 found = await call('search', {'text': 'recovery'})
@@ -78,6 +86,13 @@ async def scenario(source: str, root: Path):
                 assert (await call('search', {'text': 'later', 'literal': True}))['results']
                 assert (await call('status', {}))['coverage']['sessions'] == 1
     assert json.loads((root / 'network-attempts.json').read_text()) == []
+
+
+async def both_protocols(source, root):
+    for mode in ("legacy", "modern"):
+        folder = root / mode
+        folder.mkdir()
+        await scenario(source, folder, modern=mode == "modern")
     print(json.dumps({'status': 'verified', 'network_attempts': 0, 'tools': 3}))
 
 
@@ -93,4 +108,4 @@ if __name__ == '__main__':
     if sys.argv[1] == '--serve':
         serve(sys.argv[2], Path(sys.argv[3]))
     else:
-        asyncio.run(scenario(sys.argv[2], Path(sys.argv[3])))
+        asyncio.run(both_protocols(sys.argv[2], Path(sys.argv[3])))

@@ -34,7 +34,7 @@ def test_both_servers_down_reports_local_pending_work_in_cli_and_mcp(tmp_path, m
             server = create_mcp(tmp_path, client)
             response = await server.call_tool(operation, {'text': 'restore'} if operation == 'search'
                                               else {'citations': []})
-            return json.loads(response[0].text)
+            return json.loads(response.content[0].text)
         mcp = asyncio.run(run())
         for response in (cli, mcp):
             assert response['status'] == 'unavailable'
@@ -117,13 +117,13 @@ def test_mcp_has_exactly_three_readonly_tools_and_matches_catalog(tmp_path):
         mcp = create_mcp(tmp_path)
         tools = await mcp.list_tools()
         assert {tool.name for tool in tools} == {"search", "context", "status"}
-        assert all(tool.annotations.readOnlyHint for tool in tools)
+        assert all(tool.annotations.read_only_hint for tool in tools)
         response = await mcp.call_tool("search", {"text": "restore"})
-        result = json.loads(response[0].text)
+        result = json.loads(response.content[0].text)
         assert result["results"][0]["excerpt"] == "restore evidence"
         citation = result["results"][0]["citation"]
         expanded = await mcp.call_tool("context", {"citations": [citation]})
-        assert json.loads(expanded[0].text)["results"][0]["events"][0]["text"] == "restore evidence"
+        assert json.loads(expanded.content[0].text)["results"][0]["events"][0]["text"] == "restore evidence"
 
     asyncio.run(run())
 

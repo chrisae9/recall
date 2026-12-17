@@ -136,11 +136,11 @@ def test_mcp_explicit_sources_and_context(tmp_path):
 
     async def run():
         server = create_mcp(tmp_path)
-        result = json.loads((await server.call_tool("search", {"text": "recovery", "sources": ["pi"]}))[0].text)
+        result = json.loads((await server.call_tool("search", {"text": "recovery", "sources": ["pi"]})).content[0].text)
         assert ids(result) == {"pi"}
         assert result["source_scope"] == {"mode": "explicit", "sources": ["pi"]}
         citation = result["results"][0]["citation"]
-        context = json.loads((await server.call_tool("context", {"citations": [citation]}))[0].text)
+        context = json.loads((await server.call_tool("context", {"citations": [citation]})).content[0].text)
         assert context["results"]
     asyncio.run(run())
 

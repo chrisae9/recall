@@ -34,7 +34,7 @@ def test_blocked_search_does_not_block_status(tmp_path):
         try:
             await started(client, 1)
             result = await asyncio.wait_for(server.call_tool('status', {}), 0.5)
-            assert json.loads(result[0].text)['status'] == 'ok'
+            assert json.loads(result.content[0].text)['status'] == 'ok'
         finally:
             client.release.set()
             await task
@@ -55,7 +55,7 @@ def test_cancellation_keeps_dispatch_capacity_until_threads_finish(tmp_path):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             result = await server.call_tool('search', {'text': 'ninth'})
-            assert json.loads(result[0].text)['reason'] == 'mcp_busy'
+            assert json.loads(result.content[0].text)['reason'] == 'mcp_busy'
             assert client.started == 8
         finally:
             client.release.set()

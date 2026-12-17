@@ -25,7 +25,7 @@ def test_shared_mcp_uses_per_call_identity_and_reports_missing_context(tmp_path,
         server = create_mcp(tmp_path)
         async def search(**options):
             response = await server.call_tool('search', {'text': 'recovery', **options})
-            result = json.loads(response[0].text)
+            result = json.loads(response.content[0].text)
             return {r['citation']['session_id'] for r in result['results']}, result['current_thread_exclusion']
         assert await search(current_session_id='first') == ({'second'}, 'applied')
         assert await search(current_session_id='second') == ({'first', 'child'}, 'applied')
@@ -111,7 +111,7 @@ def test_captured_current_tree_is_excluded_in_cli_and_mcp(
             response = await mcp.call_tool('search', {
                 'text': text, 'include_subagents': True, **options,
             })
-            return json.loads(response[0].text)
+            return json.loads(response.content[0].text)
 
         for result in (cli, asyncio.run(query())):
             assert result['mode'] == ('hybrid' if semantic else 'keyword')
