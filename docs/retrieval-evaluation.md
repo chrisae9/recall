@@ -488,6 +488,6 @@ configured two-second query timeout. The five-query baseline median was 11 ms.
 Normal background services were not paused.
 
 This measures the embedding endpoint under that workload, not complete hybrid
-search latency or fairness against arbitrary applications. Session Search's
+search latency or fairness against arbitrary applications. Recall's
 background indexers share a catalog lock; it is not a deployment-wide scheduler
 for unrelated producers or independent catalogs.

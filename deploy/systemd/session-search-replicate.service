@@ -1,5 +1,5 @@
 [Unit]
-Description=Publish a verified Session Search replica
+Description=Publish a verified Recall replica
 
 [Service]
 Type=oneshot

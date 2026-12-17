@@ -52,7 +52,7 @@ earlier verification, not that the repository remains accessible today.
 
 ## Migration and release gates
 
-Import into a separate Session Search store and prevent legacy publishers from writing to it. Track migration per device, including offline devices that reconnect later. Missing source files never become shared deletions. Rollback can use the old installation without granting it write access to Session Search.
+Import into a separate Recall store and prevent legacy publishers from writing to it. Track migration per device, including offline devices that reconnect later. Missing source files never become shared deletions. Rollback can use the old installation without granting it write access to Recall.
 
 | Gate | Required evidence |
 | --- | --- |

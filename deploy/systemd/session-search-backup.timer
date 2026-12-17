@@ -1,5 +1,5 @@
 [Unit]
-Description=Verify Session Search recovery backups every six hours
+Description=Verify Recall recovery backups every six hours
 
 [Timer]
 OnCalendar=*-*-* 00,06,12,18:00:00

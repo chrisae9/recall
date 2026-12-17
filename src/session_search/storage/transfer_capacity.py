@@ -7,6 +7,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+DIRECTORIES = ('transfers', 'revision-transfers', 'chunk-transfers')
+
+
 def validate_budget(value, scan_limit=10000):
     if type(scan_limit) is not int or not 1 <= scan_limit <= 1000000:
         raise ValueError('staging scan limit must be between 1 and 1000000 entries')
@@ -29,7 +32,7 @@ def staging_admission(root: Path, incoming: int, limit: int | None, scan_limit: 
             raise OSError('invalid staging capacity lock')
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         used = entries = 0
-        for directory in ('transfers', 'revision-transfers'):
+        for directory in DIRECTORIES:
             try:
                 directory_fd = os.open(root / directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             except FileNotFoundError:

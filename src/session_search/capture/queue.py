@@ -295,6 +295,7 @@ class UploadQueue:
         now = time.time() if now is None else now
         sent = 0
         failed = 0
+        chunk_upload = {'bytes_sent': 0, 'chunks_sent': 0, 'raw_bytes': 0}
         # Only the oldest outstanding revision per session can be sent. A conflict
         # blocks that session; unrelated histories can continue to progress.
         rows = self.db.execute(
@@ -312,7 +313,16 @@ class UploadQueue:
                     raw = payload["raw"]
                     objects = ObjectStore(self.root)
                     if objects.layout(raw["digest"]) == "chunks-v1":
-                        client.upload_raw_store(objects, raw["digest"])
+                        previous = self.db.execute(
+                            'SELECT session_id,revision,digest FROM raw_acknowledgements '
+                            'WHERE path=? AND session_id=?', (raw['path'], row['session_id'])
+                        ).fetchone()
+                        result = client.upload_raw_store(
+                            objects, raw['digest'], base=dict(previous) if previous else None,
+                        )
+                        if result and 'chunk_upload' in result:
+                            for field in chunk_upload:
+                                chunk_upload[field] += result['chunk_upload'][field]
                     else:
                         client.upload_raw(objects.path(raw["digest"]), raw["digest"])
                 receipt = client.upload(payload)
@@ -360,4 +370,5 @@ class UploadQueue:
                 if exc.status in {None, 401, 403, 429, 500, 502, 503, 504}:
                     break  # A shared outage should not hammer every queued session.
         return {"version": 1, "status": "partial" if failed else "ok",
-                "sent": sent, "failed": failed, "queue": self.status()}
+                "sent": sent, "failed": failed, "queue": self.status(),
+                **({"chunk_upload": chunk_upload} if chunk_upload['raw_bytes'] else {})}

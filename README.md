@@ -1,20 +1,35 @@
 # Recall
 
+Search your coding conversations from any MCP client. Open the exact revision
+behind a result, even after the conversation changes.
+
+[Install Recall](docs/agent-install.md) · [Try a sample session](docs/quickstart.md) · [Incremental uploads](docs/usage.md#incremental-raw-uploads)
+
 ![Architecture: a coding agent retrieves cited history through Recall over MCP. Per-device capture and durable upload queues sync sessions to a shared primary; an optional embedding server and read-only replica support semantic search and failover.](docs/overview.svg)
 
-Recall searches previous Codex, Pi, and Hermes conversations through MCP.
-Register the server as `recall` to use its `search`, `context`, and `status` tools.
-The original `session-search` command remains available for existing jobs.
-It captures session history in the background and returns excerpts with citations
-to the original conversation. I built it so my agent can refer to earlier work
-across sessions.
+Recall captures Codex, Pi and Hermes conversations in the background.
+Register `recall` as an MCP server to search history, expand a citation with
+`context` and check coverage with `status`.
 
-The implementation uses Python and SQLite, with keyword search and optional
-embeddings. Capture and keyword retrieval work independently of the embedding
-model. Citations identify immutable revisions; filters scope results by project,
-session, role, and time. It runs locally or as an authenticated shared service. In shared mode, each device
-captures its own sessions and queues uploads to one primary; agents search the
-combined history. This syncs searchable evidence, not native Codex session lists.
+- **Local mode** keeps the catalog on one machine. Keyword search works offline.
+- **Shared mode** combines evidence from authorized devices on a single primary.
+  Durable queues survive outages. With chunked raw archival enabled, devices
+  send only missing chunks of changed transcripts.
+- **Optional semantic search** combines embeddings with keyword matches. Filter
+  by project, session, role or time. Capture keeps working if the model is down.
+
+```sh
+git clone https://github.com/chrisae9/recall.git
+cd recall
+uv sync --locked --no-dev --extra mcp
+uv run --no-sync recall --help
+```
+
+Existing installations can keep their catalogs, service names and queues.
+The Python distribution and compatibility command remain `session-search`.
+To update an older Git checkout, run
+`git remote set-url origin https://github.com/chrisae9/recall.git` or use the
+equivalent SSH URL.
 
 For remote use, keep the service behind Tailscale or an equivalent private
 network; do not expose it directly to the public internet. Private networking

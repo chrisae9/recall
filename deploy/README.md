@@ -3,7 +3,7 @@
 Remote deployment assumes a private network such as Tailscale. Keep the API and
 any remote embedding endpoint off the public internet. Restrict access to intended
 devices with network policy, retain HTTPS and application authentication, and keep
-the Session Search service bound to loopback behind the private HTTPS proxy.
+the Recall service bound to loopback behind the private HTTPS proxy.
 Joining the private network alone does not authorize access to session history.
 
 The `systemd/session-search-server.service` user unit runs the authenticated API on loopback. Install it under the user's systemd unit directory, expose the selected release as `~/.local/bin/session-search`, and provide a private `~/.config/session-search-v1/server.env`:
@@ -21,15 +21,15 @@ Verify the service locally, then put the loopback endpoint behind the host's tru
 
 ## Recurring replication
 
-Install Session Search with the server extra on both data hosts. The primary needs `ssh` and `rsync`, with noninteractive access to the standby's SSH alias. Both hosts must use the same release. Keep the primary and standby data directories separate from legacy archive and index paths.
+Install Recall with the server extra on both data hosts. The primary needs `ssh` and `rsync`, with noninteractive access to the standby's SSH alias. Both hosts must use the same release. Keep the primary and standby data directories separate from legacy archive and index paths.
 
 The primary publishes a verified search-only snapshot with:
 
 ```sh
-session-search --data-dir PRIMARY_DATA replicate \
+recall --data-dir PRIMARY_DATA replicate \
   --outbox OUTBOX_DIRECTORY --host STANDBY_SSH_ALIAS \
   --remote-data /absolute/standby/data \
-  --remote-executable /absolute/standby/bin/session-search
+  --remote-executable /absolute/standby/bin/recall
 ```
 
 Each destination needs its own outbox. Failed work keeps the same snapshot for retry. Concurrent invocations coalesce, and successful receipts let subsequent runs skip an unchanged catalog. The standby verifies the complete received snapshot before activation and then removes its incoming transfer copy. Publication identities prevent an older state or a different primary from replacing the current replica automatically.
@@ -43,7 +43,7 @@ SESSION_SEARCH_DATA=/absolute/primary/data
 SESSION_SEARCH_OUTBOX=/absolute/primary/replication-outbox
 SESSION_SEARCH_STANDBY_HOST=standby-ssh-alias
 SESSION_SEARCH_STANDBY_DATA=/absolute/standby/data
-SESSION_SEARCH_STANDBY_EXECUTABLE=/absolute/standby/bin/session-search
+SESSION_SEARCH_STANDBY_EXECUTABLE=/absolute/standby/bin/recall
 ```
 
 Verify one manual replication before enabling its timer:
@@ -167,7 +167,7 @@ them using the repository file described in [usage](../docs/usage.md). Run on th
 authoritative data host:
 
 ```sh
-session-search --data-dir PRIMARY_DATA backup-cycle   --outbox BACKUP_OUTBOX --repositories REPOSITORIES_JSON
+recall --data-dir PRIMARY_DATA backup-cycle   --outbox BACKUP_OUTBOX --repositories REPOSITORIES_JSON
 ```
 
 Use a dedicated, initially empty outbox and keep the same source and repository

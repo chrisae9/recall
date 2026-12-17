@@ -1,5 +1,5 @@
 [Unit]
-Description=Capture Codex history into the local Session Search catalog
+Description=Capture Codex history into the local Recall catalog
 
 [Service]
 Type=oneshot

@@ -156,7 +156,7 @@ class Catalog:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         if version not in {0, 2}:
             self.close()
-            raise ValueError("unsupported catalog schema; upgrade Session Search")
+            raise ValueError("unsupported catalog schema; upgrade Recall")
         if not readonly:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")

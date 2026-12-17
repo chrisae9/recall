@@ -5,9 +5,9 @@
 Run this on the destination data host, with space for a temporary merge database and the resulting catalog:
 
 ```sh
-session-search --data-dir ./imported-store import-legacy ./legacy-archive
-session-search --data-dir ./imported-store status
-session-search --data-dir ./imported-store search 'known historical phrase' --literal
+recall --data-dir ./imported-store import-legacy ./legacy-archive
+recall --data-dir ./imported-store status
+recall --data-dir ./imported-store search 'known historical phrase' --literal
 ```
 
 Use a stable archive snapshot. If its manifest frontier changes during import, the command discards its staging directory and fails instead of publishing a partial migration. The merge runs on disk; catalog construction still materializes one session at a time. Large sessions therefore affect peak memory.
@@ -19,7 +19,7 @@ If an audited archive contains conflicting *superseded* revisions, `--allow-supe
 Old event and turn locators can be expanded through the existing context interface:
 
 ```sh
-session-search --data-dir ./imported-store context \
+recall --data-dir ./imported-store context \
   '[{"legacy_locator":"codex:example-session:turn:7"}]'
 ```
 
@@ -48,7 +48,7 @@ Divergent or shorter raw files, unavailable staging, and existing heads without 
 ## Fence a primary before replacement
 
 Stop capture, indexing, upload, and replication writers on the old primary, then run
-`session-search --data-dir DATA_DIR fence-primary` on that host. A `busy` result
+`recall --data-dir DATA_DIR fence-primary` on that host. A `busy` result
 (exit 2) means a participating catalog or transfer writer still holds a lease;
 stop it and retry. A `fenced` receipt (exit 0) records the publication and prevents
 new participating catalog and transfer writes. Search and immutable context remain
@@ -69,7 +69,7 @@ as recovery input. With the old primary isolated, run:
 ```sh
 session-search prepare-primary ./recovered-snapshot ./replacement-store \
   --snapshot-id SNAPSHOT_DIGEST --old-primary-isolated
-session-search --data-dir ./replacement-store status
+recall --data-dir ./replacement-store status
 ```
 
 The isolation flag is an operator assertion, not a network or host check. The

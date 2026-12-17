@@ -15,7 +15,7 @@ CHUNK_SIZE = 4 * 1024 * 1024
 MAX_SIZE = 32 * 1024 ** 3
 
 
-def _key(value):
+def validate_digest(value):
     if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value):
         raise ValueError('invalid chunk or raw-file digest')
     return value
@@ -37,7 +37,7 @@ class ChunkStore:
     def path(self, kind: str, key: str) -> Path:
         if kind not in {'chunks', 'recipes'}:
             raise ValueError('invalid chunk-store namespace')
-        key = _key(key)
+        key = validate_digest(key)
         path = self.root / kind / key[:2] / key[2:]
         for parent in (self.root.parent, self.root, path.parent.parent, path.parent, path):
             if parent.is_symlink():
@@ -75,7 +75,7 @@ class ChunkStore:
 
     def put(self, source: Path, *, expected_digest: str | None = None) -> dict:
         if expected_digest is not None:
-            _key(expected_digest)
+            validate_digest(expected_digest)
         chunks, hasher, size = [], hashlib.sha256(), 0
         with source.open('rb') as stream:
             before = os.fstat(stream.fileno())
@@ -105,24 +105,41 @@ class ChunkStore:
             content = stream.read(1024 * 1024 + 1)
         if len(content) > 1024 * 1024:
             raise ValueError('raw-file recipe exceeds limit')
-        value = json.loads(content)
+        return self.validate_recipe(key, json.loads(content))
+
+    @staticmethod
+    def validate_recipe(key: str, value: dict) -> dict:
+        validate_digest(key)
         if (not isinstance(value, dict) or set(value) != {'version', 'digest', 'size', 'chunk_size', 'chunks'}
-                or value['version'] != 1 or value['digest'] != key or value['chunk_size'] != CHUNK_SIZE
+                or type(value['version']) is not int or value['version'] != 1 or value['digest'] != key
+                or type(value['chunk_size']) is not int or value['chunk_size'] != CHUNK_SIZE
                 or type(value['size']) is not int or not 0 <= value['size'] <= MAX_SIZE
                 or not isinstance(value['chunks'], list)):
             raise ValueError('invalid raw-file recipe')
         if len(value['chunks']) != (value['size'] + CHUNK_SIZE - 1) // CHUNK_SIZE:
             raise ValueError('raw-file recipe has incorrect chunk count')
+        sizes = {}
         for i, chunk in enumerate(value['chunks']):
             if (not isinstance(chunk, dict) or set(chunk) != {'digest', 'size'}
                     or type(chunk['size']) is not int
                     or chunk['size'] != min(CHUNK_SIZE, value['size'] - i * CHUNK_SIZE)):
                 raise ValueError('raw-file recipe has invalid chunk size')
-            _key(chunk['digest'])
+            if sizes.setdefault(validate_digest(chunk['digest']), chunk['size']) != chunk['size']:
+                raise ValueError('inconsistent repeated chunk size')
         return value
 
+    def publish_recipe(self, recipe: dict):
+        key = recipe['digest']
+        self.validate_recipe(key, recipe)
+        for _ in self._verified_bytes(recipe):
+            pass
+        self._publish(self.path('recipes', key), canonical_json(recipe).encode())
+
     def iter_bytes(self, key: str):
-        recipe = self.recipe(key)
+        yield from self._verified_bytes(self.recipe(key))
+
+    def _verified_bytes(self, recipe: dict):
+        key = recipe['digest']
         hasher = hashlib.sha256()
         for chunk in recipe['chunks']:
             with self.path('chunks', chunk['digest']).open('rb') as stream:

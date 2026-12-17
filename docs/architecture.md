@@ -1,6 +1,6 @@
 # Architecture
 
-Session Search supports an isolated local installation or a shared service. These diagrams describe roles and data flow; deployment addresses and backup policy belong in operator configuration.
+Recall supports an isolated local installation or a shared service. These diagrams describe roles and data flow; deployment addresses and backup policy belong in operator configuration.
 
 ## 1. One agent interface, two modes
 
@@ -8,9 +8,9 @@ The agent uses three tools: `search`, `context`, and `status`. Configuration sel
 
 ```mermaid
 flowchart LR
-    agent["Coding agent"] -->|"MCP tools"| recall["Session Search adapter"]
-    recall -->|"Client/server mode"| remote["Remote Session Search service"]
-    recall -->|"Local-only mode"| local["Local Session Search engine"]
+    agent["Coding agent"] -->|"MCP tools"| recall["Recall adapter"]
+    recall -->|"Client/server mode"| remote["Remote Recall service"]
+    recall -->|"Local-only mode"| local["Local Recall engine"]
     remote --> shared[("Shared history")]
     local --> private[("Local history")]
 ```
@@ -23,7 +23,7 @@ These are alternative deployment modes. The isolated installation never uploads 
 | `context` | Bounded surrounding evidence for one or more citations, including the matched passage. |
 | `status` | Service health, indexing lag, pending uploads, and durability state. |
 
-The `session-search` CLI handles setup, capture, backup verification, and manual offload. Search output defaults to a 16 KiB total budget; context defaults to 32 KiB. Both accept budgets from 1 to 64 KiB (1,024–65,536 UTF-8 bytes), including response metadata, and report omissions. MCP rejects invalid budgets before retrieval.
+The `recall` CLI handles setup, capture, backup verification, and manual offload. Search output defaults to a 16 KiB total budget; context defaults to 32 KiB. Both accept budgets from 1 to 64 KiB (1,024–65,536 UTF-8 bytes), including response metadata, and report omissions. MCP rejects invalid budgets before retrieval.
 
 ## 2. One primary service, optional infrastructure
 
@@ -71,7 +71,7 @@ The primary updates its SQLite catalog transactionally. The standby activates ve
 ## 4. Backups belong to the operator
 
 Search availability and recoverability are separate. Operators choose their own
-backup software, destination, retention, and restore procedure. Session Search
+backup software, destination, retention, and restore procedure. Recall
 does not require a second computer, Restic, or a particular number of backup copies.
 
 ```mermaid

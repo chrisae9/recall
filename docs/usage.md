@@ -27,7 +27,37 @@ Capture defaults to the configured Codex home; `--codex-home` selects a differen
 
 Pass the returned citation objects unchanged to `context` as a JSON array. Search excludes the active Codex thread tree when `CODEX_THREAD_ID` is available. `--literal` bypasses embeddings; role, project, session, producer, and time filters remain strict.
 
-Add `--archive-raw` to capture only when exact raw files should be retained. Raw files may contain content omitted or redacted from search evidence. Lightweight clients stage these files and upload resumable chunks before submitting their normalized revision. Acknowledgement reclaims the client transfer copy, while the original Codex file remains in place. On the server, completion publishes the verified staging inode with an exclusive hard link and durable directory updates, then removes its staging name. This avoids a second full-file allocation during completion; staging and object storage must share a filesystem. With default server settings, successive changed raw revisions are still separate archived files. `serve --chunk-raw` stores new raw uploads as shared 4 MiB chunks instead, preserving the original full-file digest and the existing client protocol. Identical chunks are verified and reused without rewriting them. Existing whole-file archives remain readable and are not automatically converted or deleted. Both local-only and client capture support `capture --archive-raw --chunk-raw`. Clients stream the reconstructed bytes directly from shared staging chunks using the existing resumable upload protocol. They still read and transmit the whole changed file on a new upload. Changing this option does not convert existing archives or recapture unchanged files.
+Add `--archive-raw` only when you want exact raw files retained. They may contain
+material omitted or redacted from search. Acknowledgement reclaims the client's
+staging copy and preserves the native file. By default raw uploads use resumable
+byte offsets and publish the verified staging inode through an exclusive hard
+link. Staging and object storage must share a filesystem.
+
+### Incremental raw uploads
+
+Enable `--archive-raw --chunk-raw` on the capture client and `serve --chunk-raw`
+on the primary. Upgrade the primary first. Existing archives stay in place.
+Local-only capture can use the same chunk format without any network calls.
+
+For a new upload the primary advertises `recipe-v1`. The client sends a list of
+ordered 4 MiB chunk hashes and sizes and, when available, its previous raw
+acknowledgement for this path and session. The server checks the authenticated
+producer and exact base revision and digest. It requests one copy of each distinct
+chunk absent from that base and this device's staging for the target. A first
+upload, unavailable base or whole-file base can require every distinct chunk.
+An append usually replaces the final short chunk. Insertions can shift boundaries.
+
+Both ends verify the reconstructed SHA-256. The primary publishes an immutable
+recipe before accepting the normalized revision. Only a durable revision receipt
+retires a queue entry. Interrupted transfers replan from verified staging.
+Older peers and partially completed legacy uploads continue with byte offsets.
+A missing-chunk error keeps the entry queued for retry without switching to a
+whole-file upload in the same request.
+
+Successful chunk commits report `chunk_upload` counters in the flush result
+(`raw_bytes`, `bytes_sent`, `chunks_sent`). These count raw payloads for that
+attempt only. They exclude metadata, protocol overhead, normalized revisions and
+earlier retries. Capture and integrity checks still read the full transcript.
 
 For bounded background runs, use `capture --max-bytes BYTES --reserve-bytes BYTES`.
 The budget counts changed source bytes admitted during that run, including failed

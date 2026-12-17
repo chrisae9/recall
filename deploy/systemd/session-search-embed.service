@@ -1,5 +1,5 @@
 [Unit]
-Description=Index a bounded Session Search embedding backlog
+Description=Index a bounded Recall embedding backlog
 
 [Service]
 Type=oneshot
