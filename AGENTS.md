@@ -1,4 +1,4 @@
-# Session Search development
+# Recall development
 
 This is a standalone Python application. Keep live session data, model files, credentials, backup repositories, and runtime state outside the source tree. Use synthetic fixtures for committed tests.
 

@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="620" viewBox="0 0 1120 620" role="img" aria-labelledby="title desc">
-  <title id="title">Session Search architecture</title>
-  <desc id="desc">A coding agent searches earlier conversations through MCP and receives excerpts with immutable citations. Session Search queries its SQLite history and index. Each device captures its Codex sessions and queues authenticated uploads to the shared primary, retrying after outages. Agents on connected devices search the combined history. Historical imports can also populate the catalog. An optional local model or remote embedding server embeds evidence and queries. In a shared deployment, the primary publishes verified evidence and vector snapshots to an optional read-only search replica for failover.</desc>
+  <title id="title">Recall architecture</title>
+  <desc id="desc">A coding agent searches earlier conversations through MCP and receives excerpts with immutable citations. Recall queries its SQLite history and index. Each device captures its enabled sessions and queues authenticated uploads to the shared primary, retrying after outages. Agents on connected devices search the combined history. Historical imports can also populate the catalog. An optional local model or remote embedding server embeds evidence and queries. In a shared deployment, the primary publishes verified evidence and vector snapshots to an optional read-only search replica for failover.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#63738a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></marker>
     <marker id="accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#5069b0" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></marker>
   </defs>
   <rect x="1" y="1" width="1118" height="618" rx="18" fill="#f8fafc" stroke="#e2e8f0"/>
   <g font-family="Arial, Helvetica, sans-serif">
-    <text x="40" y="47" font-size="15" font-weight="700" letter-spacing="1.3" fill="#63738a">SESSION SEARCH</text>
-    <text x="40" y="86" font-size="27" font-weight="600" fill="#17243a">Agent retrieval, capture, and replication</text>
+    <text x="40" y="47" font-size="15" font-weight="700" letter-spacing="1.3" fill="#63738a">RECALL</text>
+    <text x="40" y="86" font-size="27" font-weight="600" fill="#17243a">How agents find and cite earlier conversations</text>
 
     <!-- One foreground interaction. -->
     <rect x="40" y="212" width="212" height="144" rx="12" fill="#fff" stroke="#cbd5e1"/>
@@ -20,7 +20,7 @@
     <text x="60" y="337" font-size="15" fill="#63738a">and checks cited evidence</text>
 
     <rect x="414" y="187" width="302" height="196" rx="12" fill="#fff" stroke="#5069b0" stroke-width="1.6"/>
-    <text x="438" y="220" font-size="21" font-weight="600" fill="#17243a">Session Search</text>
+    <text x="438" y="220" font-size="21" font-weight="600" fill="#17243a">Recall</text>
     <text x="438" y="248" font-size="15" fill="#63738a">search · context · status</text>
     <path d="M438 267 H692" stroke="#e2e8f0"/>
     <g transform="translate(438 290)" fill="none" stroke="#5069b0" stroke-width="1.6">
@@ -43,8 +43,8 @@
     </g>
     <text x="954" y="173" font-size="13" fill="#63738a">Shared mode</text>
     <text x="876" y="218" font-size="19" font-weight="600" fill="#17243a">Session sync</text>
-    <text x="876" y="242" font-size="14" fill="#63738a">Codex sessions on each device</text>
-    <text x="876" y="266" font-size="13" fill="#63738a">Per-device capture + upload queue</text>
+    <text x="876" y="242" font-size="14" fill="#63738a">Codex, Pi and Hermes</text>
+    <text x="876" y="266" font-size="13" fill="#63738a">Per-device upload queues</text>
     <path d="M848 228 H725" fill="none" stroke="#63738a" stroke-width="1.6" marker-end="url(#arrow)"/>
     <text x="786" y="201" text-anchor="middle" font-size="13" fill="#63738a">Authenticated sync</text>
     <text x="786" y="218" text-anchor="middle" font-size="13" fill="#63738a">Retries after outages</text>

@@ -1,5 +1,5 @@
 [Unit]
-Description=Restore-verify Session Search recovery backups
+Description=Restore-verify Recall recovery backups
 
 [Service]
 Type=oneshot

@@ -11,7 +11,7 @@ First enable [primary verification](../deploy/README.md) with a complete recover
 Create a private plan for review:
 
 ```sh
-session-search --data-dir <client-data> --primary <primary-https> --token-file <token-file> \
+recall --data-dir <client-data> --primary <primary-https> --token-file <token-file> \
   plan-client-offload --codex-home <codex-home> --output <plan.json>
 ```
 
@@ -20,7 +20,7 @@ The plan contains at most 100 files and its digest. Candidates must be unchanged
 After review, stop local Codex writers and apply the exact plan from a process outside the active Codex session:
 
 ```sh
-session-search --data-dir <client-data> --primary <primary-https> --token-file <token-file> \
+recall --data-dir <client-data> --primary <primary-https> --token-file <token-file> \
   apply-client-offload <plan.json> --plan-id <reviewed-digest>
 ```
 

@@ -93,7 +93,7 @@ def create_app(data_dir: Path, credentials: Path, *, readonly: bool = False,
         from session_search.storage.verification_jobs import VerificationJobs
         verification = VerificationJobs(data_dir / 'offload-verifications',
                                         offload_repositories, offload_receipt)
-    app = FastAPI(title="Session Search", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Recall", docs_url=None, redoc_url=None, openapi_url=None)
     search_pool = SearchPool(search_workers)
 
     @app.middleware("http")

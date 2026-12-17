@@ -20,5 +20,5 @@ The optional snapshot, Restic and offload commands remain available for operator
 who explicitly choose them. They are not the default deployment architecture. The
 current offload implementation requires its configured restore receipts; it does
 not infer safety from an unrelated backup job. Operators who use external backups
-own retention and any subsequent native-file removal. Session Search never deletes
+own retention and any subsequent native-file removal. Recall never deletes
 canonical history merely because a source file disappeared.

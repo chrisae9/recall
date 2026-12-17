@@ -1,6 +1,6 @@
 # Storage maintenance
 
-Session Search reclaims several kinds of disposable state, but does not yet
+Recall reclaims several kinds of disposable state, but does not yet
 provide bounded retention for every server artifact. Free-space checks defer new
 work; they do not reclaim existing data or reserve capacity against other jobs.
 Keep native session offload separate from housekeeping: it requires the exact
@@ -54,7 +54,7 @@ acknowledgement. These tests use synthetic data.
 Start the primary with an explicit byte budget when upload staging needs a cap:
 
 ```sh
-session-search --data-dir PRIMARY_DATA serve --credentials CREDENTIALS_FILE --max-staging-bytes 68719476736
+recall --data-dir PRIMARY_DATA serve --credentials CREDENTIALS_FILE --max-staging-bytes 68719476736
 ```
 
 The example permits 64 GiB of combined raw and normalized partials. Choose room
@@ -98,8 +98,8 @@ uploads across the restart.
 Plan first on the primary data host:
 
 ```sh
-session-search --data-dir PRIMARY_DATA expire-transfers --older-than-days 7
-session-search --data-dir PRIMARY_DATA expire-transfers --older-than-days 7 --apply
+recall --data-dir PRIMARY_DATA expire-transfers --older-than-days 7
+recall --data-dir PRIMARY_DATA expire-transfers --older-than-days 7 --apply
 ```
 
 Choose the age explicitly; at least one day must be retained. Age is measured

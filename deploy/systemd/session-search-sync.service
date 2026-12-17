@@ -1,5 +1,5 @@
 [Unit]
-Description=Bounded Session Search client capture and upload
+Description=Bounded Recall client capture and upload
 
 [Service]
 Type=oneshot

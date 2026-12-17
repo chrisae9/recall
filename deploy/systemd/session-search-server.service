@@ -1,5 +1,5 @@
 [Unit]
-Description=Authenticated Session Search API
+Description=Authenticated Recall API
 
 [Service]
 Type=simple

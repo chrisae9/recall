@@ -1,5 +1,5 @@
 [Unit]
-Description=Process Session Search semantic work regularly
+Description=Process Recall semantic work regularly
 
 [Timer]
 OnBootSec=45s

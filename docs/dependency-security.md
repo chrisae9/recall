@@ -21,7 +21,7 @@ remote-embedding installations do not need the `local` extra.
 
 `LocalEmbedder` in `src/session_search/core/embeddings.py` loads an explicitly
 provisioned, checksum-verified model and calls `Llama.embed()`. The assessed
-backend initializes `Llama.cache` to `None`; Session Search never calls
+backend initializes `Llama.cache` to `None`; Recall never calls
 `set_cache()` or constructs `LlamaDiskCache`. The backend's embedding method does
 not use that cache. Its native in-memory KV state is separate from DiskCache's
 pickle-backed storage.

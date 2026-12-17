@@ -31,7 +31,7 @@ of installation.
 
 ## Install the runtime and retrieval skill
 
-Clone the repository into a stable location, record its commit, and install with
+Clone [Recall](https://github.com/chrisae9/recall) into a stable location, record its commit, and install with
 Python 3.11+ and uv. From the checkout:
 
 ```sh
