@@ -1,4 +1,4 @@
-# Try Session Search
+# Try Recall
 
 This walkthrough uses the [included fictional conversation](../examples/codex-home/sessions/demo-retry.jsonl).
 It does not read your Codex history or contact a search or embedding service.
@@ -23,8 +23,8 @@ Keep the same shell open for the remaining steps:
 
 ```sh
 demo_dir="$(mktemp -d)"
-uv run --no-sync session-search --data-dir "$demo_dir/store" init
-uv run --no-sync session-search --data-dir "$demo_dir/store" capture \
+uv run --no-sync recall --data-dir "$demo_dir/store" init
+uv run --no-sync recall --data-dir "$demo_dir/store" capture \
   --codex-home "$PWD/examples/codex-home" --producer demo
 ```
 
@@ -35,7 +35,7 @@ The explicit `--codex-home` is what selects the fictional input. Changing only
 ## 3. Find the decision
 
 ```sh
-uv run --no-sync session-search --data-dir "$demo_dir/store" search \
+uv run --no-sync recall --data-dir "$demo_dir/store" search \
   'duplicate requests' --literal --role assistant > "$demo_dir/search.json"
 uv run --no-sync python -m json.tool "$demo_dir/search.json"
 ```
@@ -58,9 +58,9 @@ Extract the returned citation unchanged and pass it to `context`:
 citations="$(uv run --no-sync python -c \
   'import json, sys; print(json.dumps([json.load(sys.stdin)["results"][0]["citation"]]))' \
   < "$demo_dir/search.json")"
-uv run --no-sync session-search --data-dir "$demo_dir/store" context \
+uv run --no-sync recall --data-dir "$demo_dir/store" context \
   "$citations" --neighbors 1
-uv run --no-sync session-search --data-dir "$demo_dir/store" status
+uv run --no-sync recall --data-dir "$demo_dir/store" status
 ```
 
 Context should include both “Why did we change request handling?” and the answer

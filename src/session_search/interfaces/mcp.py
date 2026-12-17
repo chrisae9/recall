@@ -27,7 +27,7 @@ def create_mcp(data_dir: Path, client: Client | None = None, provider=None) -> F
     if isinstance(provider, LocalEmbedder):
         from session_search.core.local_worker import IsolatedLocalEmbedder
         provider = IsolatedLocalEmbedder(provider)
-    server = FastMCP("session-search")
+    server = FastMCP("recall")
     annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
                                   idempotentHint=True, openWorldHint=client is not None)
 
