@@ -25,7 +25,7 @@ def test_cached_and_uncached_filters_citations_and_no_foreground_count(tmp_path,
         c.db.set_trace_callback(statements.append)
         cached = hybrid_search(c, SearchQuery('restore', sources=['codex']), p)
         c.db.set_trace_callback(None)
-        assert cached['vector_engine'] == 'exact_mmap'
+        assert cached['vector_engine'] == 'exact_mmap_ranked'
         assert not any('COUNT(DISTINCT a.event_row)' in sql for sql in statements)
         monkeypatch.setattr(vector_cache, 'scores', lambda *a, **k: None)
         uncached = hybrid_search(c, SearchQuery('restore', sources=['codex']), p)
@@ -155,7 +155,9 @@ def test_ranked_cache_preserves_exact_top_events_with_filters_and_score_ties(tmp
         p = Graded()
         index_pending(c, p, limit=2000)
         for query in [SearchQuery('restore',limit=100), SearchQuery('restore',include_subagents=True),
-                      SearchQuery('restore',exclude_sessions=('0',)), SearchQuery('restore',all_sources=True)]:
+                      SearchQuery('restore',exclude_sessions=('0',)),
+                      SearchQuery('restore', sources=['codex'], role='user'),
+                      SearchQuery('restore', sources=['pi'], producer='d'), SearchQuery('restore',all_sources=True)]:
             cached = hybrid_search(c, query, p)
             with monkeypatch.context() as patch:
                 patch.setattr(vector_cache, 'scores', lambda *a, **k: None)
@@ -182,3 +184,58 @@ def test_manifest_publication_without_catalog_anchor_falls_back_and_recovers(tmp
         assert vector_cache.scores(c, p.identity, np.asarray([1, 0], dtype='<f4')) is None
         assert vector_cache.build(c, p.identity)['status'] == 'ready'
         assert len(vector_cache.scores(c, p.identity, np.asarray([1, 0], dtype='<f4'))[0]) == 2
+
+
+def test_idle_worker_checks_files_without_scanning_chunks_or_rehashing(tmp_path, monkeypatch):
+    with Catalog(tmp_path) as c:
+        seed(c)
+        p = FakeProvider()
+        index_pending(c, p)
+        vector_cache._verified.cache_clear()
+        queries = []
+        c.db.set_trace_callback(queries.append)
+        with monkeypatch.context() as patch:
+            patch.setattr(vector_cache, '_verified', lambda *args: pytest.fail('idle rehash'))
+            assert index_pending(c, p)['vector_cache']['status'] == 'unchanged'
+        c.db.set_trace_callback(None)
+        assert not any('event_chunks' in sql for sql in queries)
+        seed(c, 'another', 'another event')
+        assert index_pending(c, p)['embedded'] == 1
+
+
+def test_fragmented_tail_repacks_without_changing_vectors_or_packed_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(vector_cache, 'SEGMENT_ROWS', 4)
+    with Catalog(tmp_path) as c:
+        p = FakeProvider()
+        for n in range(4):
+            seed(c, str(n), f'chunk {n}')
+        index_pending(c, p)
+        path = c.root / 'vector-cache' / p.identity.key / 'manifest.json'
+        first = json.loads(path.read_text())['segments'][0]
+        for n in range(17):
+            with c.db:
+                c.db.execute('INSERT INTO vectors VALUES (?,?,?)',
+                             (p.identity.key, f'tail{n}', np.asarray([1, 0], dtype='<f4').tobytes()))
+            vector_cache.build(c, p.identity)
+        v = np.asarray([1, 0], dtype='<f4')
+        before = vector_cache.scores(c, p.identity, v)
+        assert vector_cache.build(c, p.identity)['segments'] == 6
+        assert json.loads(path.read_text())['segments'][0] == first
+        after = vector_cache.scores(c, p.identity, v)
+        for old, new in zip(before, after):
+            np.testing.assert_array_equal(old, new)
+
+
+def test_sparse_filter_reaches_sql_after_ranked_probe(tmp_path):
+    with Catalog(tmp_path) as c:
+        seed(c, 'one', 'recovery', 'pi')
+        p = FakeProvider()
+        index_pending(c, p)
+        with c.db:
+            c.db.executemany('INSERT INTO vectors VALUES (?,?,?)',
+                             ((p.identity.key, f'unrelated{i}', np.asarray([2, 0], dtype='<f4').tobytes())
+                              for i in range(8210)))
+        vector_cache.build(c, p.identity)
+        result = hybrid_search(c, SearchQuery('restore', sources=['pi']), p)
+        assert result['mode'] == 'hybrid'
+        assert [r['citation']['session_id'] for r in result['results']] == ['one']
