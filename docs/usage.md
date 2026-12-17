@@ -496,13 +496,17 @@ persistence settings do not control files written by tools or other logging syst
 The embedding worker builds a disposable `vector-cache` directory beside the
 catalog. Immutable float32 segments avoid rereading vector blobs through SQLite
 on every query. Broad searches visit candidates in exact score order and stop
-only after proving the same top-event cutoff, including ties. Selective searches
-retain their scoped metadata join. New vectors beyond the cache watermark are
+only after proving the same top-event cutoff, including ties. Filtered searches probe up to 8,192 ranked vectors before falling back
+to the complete scoped join if the cutoff remains unproven. Single-session
+queries use the scoped join directly. New vectors beyond the cache watermark are
 scored from SQLite; vector updates or deletions invalidate the cache. Missing,
 incompatible, or corrupt segments select the SQLite path. The catalog anchors the
 entire manifest digest, preventing an omitted segment or edited watermark from
-silently narrowing retrieval. Background construction validates existing segments
-before reuse and automatically rebuilds damaged or incomplete caches. A crash
+silently narrowing retrieval. The worker checks anchored file signatures before reuse and verifies
+changed segments by digest. Readers still verify each file version independently.
+After more than 16 partial segments accumulate, the worker repacks the suffix
+starting at the first partial segment from authoritative vectors. A complete
+coverage receipt for the current publication skips idle chunk scans. A crash
 between manifest publication and anchor commit safely selects SQLite until repair.
 
 Construction runs in the background, requires the embeddings extra, and leaves

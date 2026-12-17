@@ -48,7 +48,7 @@ def compatible(value, catalog, identity):
 
 
 def build(catalog, identity, *, reserve_bytes=2 * 1024 ** 3):
-    """Append new vectors without rewriting prior segments or touching evidence."""
+    """Append vectors and periodically repack fragmented tails from authoritative rows."""
     import numpy as np
     if catalog.readonly:
         raise PermissionError('vector cache construction requires a writable primary')
@@ -71,21 +71,34 @@ def build(catalog, identity, *, reserve_bytes=2 * 1024 ** 3):
         catalog.db.execute('BEGIN')
         try:
             valid = bool(previous) and compatible(previous, catalog, identity) and anchored(previous, catalog, identity)
-            if valid:
+            segments = list(previous['segments']) if valid else []
+            high = catalog.db.execute('SELECT COALESCE(MAX(rowid),0) FROM vectors').fetchone()[0]
+            low = previous['watermark'] if valid else 0
+            if valid and low <= high:
                 try:
-                    for _ in iter_segments(root, previous, identity):
-                        pass
+                    # A new worker has no in-process digest cache. Use anchored
+                    # file signatures to avoid rehashing unchanged files on each
+                    # tick. Readers still verify every inode before scoring it.
+                    signatures = _signatures(root, segments)
+                    if signatures != previous.get('files'):
+                        for _ in iter_segments(root, previous, identity):
+                            pass
                 except (OSError, ValueError, KeyError, TypeError, OverflowError):
                     valid = False
-            low = previous['watermark'] if valid else 0
-            high = catalog.db.execute('SELECT COALESCE(MAX(rowid),0) FROM vectors').fetchone()[0]
-            if low > high:
-                valid, low = False, 0
-            if valid and high == low:
+            else:
+                valid = False
+            if not valid:
+                segments, low = [], 0
+            elif sum(s['rows'] < SEGMENT_ROWS for s in segments) > 16:
+                # Keep the packed prefix immutable. Rebuild only from the first
+                # partial segment, retaining the old manifest until durable.
+                first = next(i for i, s in enumerate(segments) if s['rows'] < SEGMENT_ROWS)
+                segments = segments[:first]
+                low = segments[-1]['last'] if segments else 0
+            elif high == low and signatures == previous.get('files'):
                 return {'status': 'unchanged', 'watermark': high}
             if shutil.disk_usage(root).free < reserve_bytes + SEGMENT_ROWS * (identity.dimensions * 4 + 8):
                 return {'status': 'deferred', 'reason': 'vector_cache_capacity'}
-            segments = list(previous['segments']) if valid else []
             cursor = catalog.db.execute(
                 'SELECT rowid,vector FROM vectors NOT INDEXED WHERE rowid>? AND rowid<=? '
                 'AND identity=? ORDER BY rowid', (low, high, identity.key))
@@ -115,7 +128,8 @@ def build(catalog, identity, *, reserve_bytes=2 * 1024 ** 3):
                 segments.append(entry)
             value = {'version': 2, 'publication_identity': catalog.publication().split(':')[0],
                      'identity': identity.key, 'dimensions': identity.dimensions,
-                     'epoch': epoch(catalog.db), 'watermark': high, 'segments': segments}
+                     'epoch': epoch(catalog.db), 'watermark': high, 'segments': segments,
+                     'files': _signatures(root, segments)}
         finally:
             catalog.db.rollback()
         # Publish only after every segment is durable. An interrupted build leaves
@@ -143,7 +157,20 @@ def build(catalog, identity, *, reserve_bytes=2 * 1024 ** 3):
         return {'status': 'ready', 'watermark': high, 'segments': len(segments)}
 
 
-@functools.lru_cache(maxsize=2048)
+def _signatures(root, segments):
+    files = []
+    for segment in segments:
+        for suffix in ('i64', 'f32'):
+            path = root / segment[suffix]
+            if not NAME.fullmatch(path.name) or path.is_symlink():
+                raise ValueError('invalid vector cache file')
+            info = path.stat()
+            files.append([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
+    return files
+
+
+# Enough for both files per segment even before a fragmented v2 cache is packed.
+@functools.lru_cache(maxsize=65536)
 def _verified(path, inode, size, modified, changed):
     # Immutable content-addressed segments are verified once per inode/version,
     # rather than adding another full-vector hash scan to every request.

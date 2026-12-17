@@ -95,8 +95,25 @@ def _index_pending(catalog: Catalog, provider, *, limit: int) -> dict:
     import numpy as np
     if not 1 <= limit <= 10000:
         raise ValueError("embedding limit must be between 1 and 10000")
-    prepare_chunks(catalog)
     identity = provider.identity.key
+    # A current coverage receipt includes every active event only after all
+    # its chunks have vectors. Head changes and vector mutations invalidate it.
+    from session_search.storage.vector_cache import build
+    complete = False
+    catalog.db.execute("BEGIN")
+    try:
+        coverage = cached_coverage(catalog, identity)
+        if coverage.get("semantic_coverage_status") == "current":
+            total = catalog.db.execute(
+                "SELECT COALESCE(SUM(r.event_count),0) FROM heads h "
+                "JOIN revisions r USING(session_id,revision)").fetchone()[0]
+            complete = coverage["semantic_indexed"] == total
+    finally:
+        catalog.db.rollback()
+    if complete:
+        return {"version": 1, "status": "ok", "embedded": 0, "failed": 0, "deferred": 0,
+                "identity": identity, "vector_cache": build(catalog, provider.identity)}
+    prepare_chunks(catalog)
     # Preserve sequential event traversal: the reverse hash index serves ranked
     # retrieval but would turn this background scan into random evidence reads.
     rows = catalog.db.execute(
@@ -138,7 +155,6 @@ def _index_pending(catalog: Catalog, provider, *, limit: int) -> dict:
             if consecutive_failures >= 3:
                 break  # Do not hammer an unavailable provider with the entire backlog.
     refresh_coverage(catalog, identity)
-    from session_search.storage.vector_cache import build
     cache = build(catalog, provider.identity)
     return {"version": 1, "status": "partial" if failed else "ok",
             "embedded": completed, "failed": failed, "deferred": len(rows) - completed - failed,
@@ -189,12 +205,19 @@ def _hybrid_search(catalog: Catalog, query, provider) -> dict:
             cached = cache_scores(catalog, provider.identity, vector, progress=getattr(catalog, "search_progress", None))
             timings["vector_cache_ms"] = round((time.monotonic() - stage) * 1000, 2)
             vector_column = "v.vector" if cached is None else "v.rowid AS vector_row"
-            ranked = (cached is not None and not any((query.role, query.after, query.before,
-                      query.project, query.session_id, query.producer, query.sources))
-                      and catalog.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_chunks_by_hash'").fetchone())
-            if ranked:
-                batches = ranked_batches(catalog, cached, source, cte, conditions, args)
-            else:
+            filtered = any((query.role, query.after, query.before, query.project,
+                            query.session_id, query.producer, query.sources))
+            ranked = (cached is not None and not query.session_id and
+                      catalog.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_chunks_by_hash'").fetchone())
+            def batches():
+                if ranked:
+                    # Broad filters usually prove the cutoff early. For sparse
+                    # matches switch to the scoped join. Repeated events merge
+                    # by row ID and maximum score, so overlap is harmless.
+                    yield from ranked_batches(catalog, cached, source, cte, conditions, args,
+                                              probe_limit=8192 if filtered else None)
+                    if not filtered or len(cached[0]) <= 8192:
+                        return
                 cursor = catalog.db.execute(
                     cte + f"SELECT e.row_id,{vector_column},c.chunk_start FROM {source} "
                     "JOIN heads h ON h.session_id=e.session_id AND h.revision=e.revision "
@@ -203,11 +226,12 @@ def _hybrid_search(catalog: Catalog, query, provider) -> dict:
                     "JOIN vectors v ON v.content_hash=c.content_hash WHERE "
                     + " AND ".join(conditions), args,
                 )
-                batches = ((rows, None) for rows in iter(lambda: cursor.fetchmany(256), []))
+                while rows := cursor.fetchmany(256):
+                    yield rows, None
             stage = time.monotonic()
             best: dict[int, tuple[float, int]] = {}
             semantic_overflow = False
-            for rows, frontier in batches:
+            for rows, frontier in batches():
                 if not rows:
                     if semantic_overflow and len(best) >= SEMANTIC_CANDIDATES:
                         cutoff = heapq.nlargest(SEMANTIC_CANDIDATES, (v[0] for v in best.values()))[-1]
@@ -341,7 +365,7 @@ def refresh_coverage(catalog, identity):
         raise
 
 
-def ranked_batches(catalog, cached, source, cte, conditions, args):
+def ranked_batches(catalog, cached, source, cte, conditions, args, *, probe_limit=None):
     """Visit exact global scores in order, applying all evidence filters in SQL.
 
     The caller stops only below the proven top-event cutoff, including every tie.
@@ -350,7 +374,7 @@ def ranked_batches(catalog, cached, source, cte, conditions, args):
     import numpy as np
     ids, values = cached
     order = np.argsort(-values, kind='stable')
-    for start in range(0, len(order), 512):
+    for start in range(0, min(len(order), probe_limit or len(order)), 512):
         selected = order[start:start + 512]
         placeholders = ','.join('?' for _ in selected)
         cursor = catalog.db.execute(
