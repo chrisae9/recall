@@ -9,9 +9,10 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from session_search.storage.transfer_capacity import DIRECTORIES
+
 PART = re.compile(r'[0-9a-f]{64}-[0-9a-f]{64}\.part')
 LOCK = re.compile(r'[0-9a-f]{64}-[0-9a-f]{64}\.lock')
-DIRECTORIES = ('transfers', 'revision-transfers')
 
 
 def expire_transfers(root: Path, *, older_than_days: float, apply: bool = False,
@@ -91,14 +92,16 @@ def expire_transfers(root: Path, *, older_than_days: float, apply: bool = False,
                        if row[0] in needed} if needed else set())
         for directory_fd, directory, name, observed in candidates:
             key = name[65:-5]
-            namespace = 'raw' if directory == 'transfers' else 'revision-upload'
-            published = [ObjectStore(root, namespace=namespace).path(key)]
-            if namespace == 'raw':
-                published.append(ChunkStore(root).path('recipes', key))
-            if (any(path.exists() or path.is_symlink() for path in published)
-                    or (namespace == 'raw' and key in referenced)):
-                result['skipped_files'] += 1
-                continue
+            # Producer-scoped chunk staging is always a disposable copy.
+            if directory != 'chunk-transfers':
+                namespace = 'raw' if directory == 'transfers' else 'revision-upload'
+                published = [ObjectStore(root, namespace=namespace).path(key)]
+                if namespace == 'raw':
+                    published.append(ChunkStore(root).path('recipes', key))
+                if (any(path.exists() or path.is_symlink() for path in published)
+                        or (namespace == 'raw' and key in referenced)):
+                    result['skipped_files'] += 1
+                    continue
             lock_name = name[:-5] + '.lock'
             try:
                 lock_fd = os.open(lock_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,

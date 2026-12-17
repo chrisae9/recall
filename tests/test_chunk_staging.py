@@ -17,7 +17,7 @@ def stage(queue, source, text):
 
 
 class Receiver:
-    def upload_raw_store(self, store, key):
+    def upload_raw_store(self, store, key, *, base=None):
         assert store.verify(key)
 
     def upload(self, payload):

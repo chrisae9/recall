@@ -344,8 +344,40 @@ def create_app(data_dir: Path, credentials: Path, *, readonly: bool = False,
         if readonly:
             raise HTTPException(409, "raw transfer is available only on the primary")
         from session_search.storage.transfers import RawTransfers
-        return RawTransfers(data_dir, chunked=chunk_raw, max_staging_bytes=max_staging_bytes,
-                            staging_scan_limit=staging_scan_limit).status(request.state.producer, key)
+        result = RawTransfers(data_dir, chunked=chunk_raw, max_staging_bytes=max_staging_bytes,
+                              staging_scan_limit=staging_scan_limit).status(request.state.producer, key)
+        if chunk_raw and result['status'] == 'pending' and result['offset'] == 0:
+            result['chunk_protocol'] = 'recipe-v1'
+        return result
+
+    def delta(request):
+        if readonly or not chunk_raw:
+            raise HTTPException(409, 'raw chunk transfer requires a chunked primary')
+        from session_search.storage.chunk_transfer import ChunkTransfer
+        return ChunkTransfer(data_dir, request.state.producer, max_staging_bytes, staging_scan_limit)
+
+    @app.post('/v1/objects/{key}/plan')
+    def plan_chunks(key: str, data: dict, request: Request):
+        try:
+            return delta(request).plan(key, data)
+        except OSError:
+            raise HTTPException(503, 'chunk inventory unavailable; retry') from None
+
+    @app.put('/v1/objects/{key}/chunks/{member}')
+    async def stage_chunk(key: str, member: str, request: Request):
+        from starlette.concurrency import run_in_threadpool
+        try:
+            await run_in_threadpool(delta(request).stage, key, member, await request.body())
+        except OSError:
+            raise HTTPException(503, 'chunk staging unavailable; retry') from None
+        return {'version': 1, 'status': 'staged', 'digest': member}
+
+    @app.post('/v1/objects/{key}/commit')
+    def commit_chunks(key: str, data: dict, request: Request):
+        try:
+            return delta(request).commit(key, data)
+        except OSError:
+            raise HTTPException(503, 'chunk publication unavailable; retry') from None
 
     @app.put("/v1/objects/{key}")
     async def raw_chunk(key: str, offset: int, total: int, request: Request):

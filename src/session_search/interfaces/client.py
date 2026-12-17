@@ -206,7 +206,7 @@ class Client:
     def upload_raw(self, path: Path, digest: str) -> dict:
         return self._upload_object(path, digest, "/v1/objects/")
 
-    def upload_raw_store(self, store, digest: str) -> dict:
+    def upload_raw_store(self, store, digest: str, *, base=None) -> dict:
         """Resume either raw layout without materializing another whole file."""
         from session_search.storage.transfers import MAX_CHUNK
         store.path(digest)  # Validate before constructing the URL.
@@ -222,6 +222,9 @@ class Client:
             return progress
         if progress.get("status") != "pending":
             raise RemoteError(502)
+        if (not offset and progress.get('chunk_protocol') == 'recipe-v1'
+                and store.layout(digest) == 'chunks-v1'):
+            return self._upload_chunks(store, digest, base)
         position = 0
         # Read the skipped prefix too: resume must not bypass local integrity
         # validation. The server independently checks the complete-file digest.
@@ -247,6 +250,44 @@ class Client:
         if progress.get("status") != "complete" or progress.get("offset") != total:
             raise RemoteError(502)
         return progress
+
+    def _upload_chunks(self, store, key, base):
+        from session_search.storage.chunks import ChunkStore
+        recipe = ChunkStore(store.data_root).recipe(key)
+        payload = {'recipe': recipe, 'base': base}
+        route = '/v1/objects/' + key
+        try:
+            plan = self._request(self.primary, route + '/plan', payload)
+            missing = plan.get('missing')
+            members = recipe['chunks']
+            if (plan.get('status') != 'planned' or plan.get('digest') != key
+                    or not isinstance(missing, list) or len(missing) > len(members)
+                    or any(type(i) is not int or not 0 <= i < len(members) for i in missing)
+                    or len({members[i]['digest'] for i in missing}) != len(missing)):
+                raise RemoteError(502)
+            needed = set(missing)
+            sent = 0
+            # Verify the complete local stream even when the primary can
+            # reuse every chunk. No normalized upload until commit succeeds.
+            for i, content in enumerate(store.iter_bytes(key)):
+                if i in needed:
+                    member = members[i]['digest']
+                    ack = self._request(self.primary, route + '/chunks/' + member, content, method='PUT')
+                    if ack.get('status') != 'staged' or ack.get('digest') != member:
+                        raise RemoteError(502)
+                    sent += len(content)
+            result = self._request(self.primary, route + '/commit', payload)
+            if (result.get('status') != 'complete' or result.get('digest') != key
+                    or type(result.get('offset')) is not int or result['offset'] != recipe['size']):
+                raise RemoteError(502)
+            return {**result, 'chunk_upload': {'bytes_sent': sent, 'chunks_sent': len(needed),
+                                                'raw_bytes': recipe['size']}}
+        except RemoteError as exc:
+            # A primary rollback or expired staging is not a revision conflict.
+            # Retry via status negotiation on the next flush.
+            if exc.status in {404, 405, 409}:
+                raise RemoteError(503) from None
+            raise
 
     def recovery_heads(self, sessions: list[str]) -> dict:
         import re

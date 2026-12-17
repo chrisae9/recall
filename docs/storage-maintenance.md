@@ -63,8 +63,11 @@ writing the same data root must use the same setting. This is opt-in; the defaul
 keeps the existing free-space check without adding a directory scan per chunk.
 
 Admission holds a stable process-shared lock across a bounded directory scan and
-durable append. It counts logical bytes in every regular `.part` file in both
-transfer directories, conservatively including hardlinks and unrecognized names.
+durable append. It counts logical bytes in every regular `.part` file across
+`transfers`, `revision-transfers` and `chunk-transfers`, conservatively including hardlinks and unrecognized names.
+Chunk staging holds only incoming members until publication. A chunk and its lock
+use two directory entries. Size the scan limit for concurrent first uploads,
+including up to 16,384 entries for a 32 GiB file of distinct chunks.
 The scan includes lock files toward `--staging-scan-limit` (default 10,000,
 maximum 1,000,000). A busy lock, exceeded byte/entry limit, or unsupported partial
 file type returns retryable HTTP 503. Existing partials and client queues remain
@@ -102,7 +105,7 @@ session-search --data-dir PRIMARY_DATA expire-transfers --older-than-days 7 --ap
 Choose the age explicitly; at least one day must be retained. Age is measured
 from the partial's last write, not its last status lookup. An idle client may
 need to retransmit expired staging from its durable queue. This policy applies
-to recognized raw and normalized upload partial names and old empty orphan locks, not native sessions,
+to recognized raw, chunk and normalized upload partial names and old empty orphan locks, not native sessions,
 canonical evidence, chunk objects, completed transfer objects, or backup receipts.
 
 The command takes the primary writer lock exclusively and without waiting;
