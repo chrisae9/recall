@@ -467,7 +467,10 @@ that spans a compression rotation is deferred rather than stitched together.
 If a previously captured session becomes hidden, internal, or part of an
 unsupported rotation, its current search head is cleared; older citations
 still resolve. A missing database or session is not treated as a withdrawal.
-The first version admits up to 1,000 sessions per profile and up to 20,000
+Discovery pages through the profile in groups of 256 IDs. Structured envelopes
+are excluded before accounting. Status reports safe deferral reasons and a
+stale count for previously captured sessions skipped due to limits or read errors.
+A complete revision can contain up to 20,000
 user or assistant rows or 8 MiB of selected text per session. Over-limit work
 is reported as partial capture; it does not publish a truncated revision.
 

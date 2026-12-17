@@ -21,7 +21,7 @@ def capture_setup(tmp_path, monkeypatch):
     snapshots = [SessionRevision("hermes:test", (Event("e", "user", "first alpha"),),
                                  source="hermes", parser_version="hermes-v1")]
 
-    def reader(path, *, producer, profile, on_deferred, is_known):
+    def reader(path, *, producer, profile, on_deferred, on_stale, is_known):
         calls.append((path, producer, profile))
         yield from snapshots
 

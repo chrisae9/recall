@@ -274,7 +274,12 @@ def capture_hermes(catalog, inputs, producer, *, max_bytes=None,
     discovered = admitted = 0
     local = isinstance(catalog, Catalog)
 
-    def deferred(reason):
+    def stale():
+        counts["stale"] += 1
+
+    def deferred(reason, key=None):
+        if key and catalog.fingerprint(key) is not None:
+            stale()
         counts["deferred"] += 1
         deferrals[reason] += 1
 
@@ -282,7 +287,7 @@ def capture_hermes(catalog, inputs, producer, *, max_bytes=None,
         for profile, database in inputs.items():
             try:
                 for session in iter_hermes_revisions(database, producer=producer, profile=profile,
-                                                     on_deferred=deferred,
+                                                     on_deferred=deferred, on_stale=stale,
                                                      is_known=lambda key: catalog.fingerprint(key) is not None):
                     discovered += 1
                     checkpoint = session.session_id
@@ -293,10 +298,10 @@ def capture_hermes(catalog, inputs, producer, *, max_bytes=None,
                     # Include space for queue envelope and transient database writes.
                     size = len(canonical_json(asdict(session)).encode()) + 1024
                     if max_bytes is not None and admitted + size > max_bytes:
-                        deferred("capture_byte_budget")
+                        deferred("capture_byte_budget", checkpoint)
                         continue
                     if shutil.disk_usage(catalog.root).free < size * 3 + reserve_bytes:
-                        deferred("insufficient_staging_space")
+                        deferred("insufficient_staging_space", checkpoint)
                         continue
                     catalog.ingest(session, producer=producer, request_id=uuid.uuid4().hex,
                                    checkpoint=(checkpoint, revision),

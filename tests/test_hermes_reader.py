@@ -301,3 +301,36 @@ def test_unmarked_child_on_visible_platform_is_not_an_interactive_transcript(tmp
         _message(conn, "internal payload", session_id="ephemeral")
     revision, = _read(path)
     assert _text(revision) == ["visible text"]
+
+
+def test_paged_profiles_skip_internal_sessions_but_reconcile_known_ones(tmp_path):
+    path = tmp_path / "state.db"
+    with closing(_db(path)) as conn, conn:
+        _session(conn, "a")
+        _message(conn, "original", session_id="a")
+    original, = _read(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE sessions SET source='cron'")
+        for number in range(1040):
+            _session(conn, f"job{number}", source="cron")
+        _session(conn, "z")
+        _message(conn, "recent", session_id="z")
+    cleared, recent = _read(path, page_size=17, is_known=lambda key: key == original.session_id)
+    assert cleared.session_id == original.session_id and not cleared.events
+    assert _text(recent) == ["recent"]
+
+
+def test_envelopes_preserve_suppression_without_charging_text_budget(tmp_path):
+    path = tmp_path / "state.db"
+    with closing(_db(path)) as conn, conn:
+        _session(conn)
+        _message(conn, "old", active=0, compacted=1, message_uid="same")
+        _message(conn, "\x00json:" + "x" * 10000, message_uid="same")
+        _message(conn, "ignored\x00" + "x" * 10000)
+        _message(conn, "recent")
+    result, = _read(path, max_session_bytes=10)
+    assert _text(result) == ["recent"]
+    stale, deferred = [], []
+    assert not _read(path, max_session_bytes=2, on_deferred=deferred.append,
+                     is_known=lambda key: True, on_stale=lambda: stale.append(True))
+    assert stale == [True] and deferred == ["session_byte_limit"]

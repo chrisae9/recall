@@ -16,7 +16,7 @@ def _capture_counts(value: dict) -> dict:
     counts = value.get('counts', {})
     if not isinstance(counts, dict):
         raise ValueError('invalid capture counts')
-    result = {key: counts[key] for key in ('captured', 'unchanged', 'deferred', 'changed_during_read')
+    result = {key: counts[key] for key in ('captured', 'unchanged', 'deferred', 'stale', 'changed_during_read')
               if key in counts}
     if any(type(count) is not int or count < 0 for count in result.values()):
         raise ValueError('invalid capture counts')
@@ -36,7 +36,18 @@ def _provider_summary(data: dict) -> dict:
     discovered = data.get('discovered', 0)
     if type(discovered) is not int or discovered < 0:
         raise ValueError('invalid provider discovery count')
+    allowed = {'session_byte_limit', 'session_row_limit', 'compression_lineage',
+               'source_read_budget', 'source_read_error', 'source_busy', 'invalid_session_identity',
+               'invalid_absorbed_message_uids', 'invalid_message_timestamp',
+               'capture_byte_budget', 'insufficient_staging_space'}
+    reasons = data.get('deferrals', {})
+    if not isinstance(reasons, dict):
+        raise ValueError('invalid deferrals')
+    safe = {key: count for key, count in reasons.items() if key in allowed}
+    if any(type(count) is not int or count < 0 for count in safe.values()):
+        raise ValueError('invalid deferral counts')
     return {'status': data['status'], 'counts': _capture_counts(data),
+            **({'deferrals': safe} if safe else {}),
             'discovered': discovered, 'capture_error_count': _capture_error_count(data)}
 
 
