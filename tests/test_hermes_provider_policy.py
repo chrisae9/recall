@@ -91,3 +91,14 @@ def test_hermes_sync_receipt_reports_only_safe_counts(tmp_path):
         receipt["capture"]["providers"]["hermes"] = {**provider, key: invalid}
         path.write_text(json.dumps(receipt))
         assert capture_status(tmp_path) == {"status": "unavailable"}
+
+
+def test_stale_and_deferrals_are_allowlisted(tmp_path):
+    provider = {"status": "partial", "counts": {"stale": 2},
+                "deferrals": {"session_byte_limit": 2, "sensitive": 1}}
+    receipt = {"version": 1, "status": "partial", "completed_at": "2026-01-01T00:00:00Z",
+               "capture": {"providers": {"hermes": provider}}}
+    (tmp_path / "sync-status.json").write_text(json.dumps(receipt))
+    result = capture_status(tmp_path)["providers"]["hermes"]
+    assert result["counts"] == {"stale": 2}
+    assert result["deferrals"] == {"session_byte_limit": 2}

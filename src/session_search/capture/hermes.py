@@ -145,8 +145,8 @@ def _conversation_text(row: sqlite3.Row) -> str:
 
 
 def _rows(conn: sqlite3.Connection, native_id: str, max_messages: int, max_bytes: int):
-    # Never retrieve withdrawn bodies or metadata bodies. BLOB length counts
-    # bytes past a NUL sentinel, unlike SQLite's text length.
+    # Keep row metadata for rewinds and refusals. Reject structured envelopes
+    # before byte admission, using exactly the same NUL rule as _conversation_text.
     rows = conn.execute("""
         WITH selected AS (
             SELECT id, role, timestamp, active, compacted, message_uid, display_identity,
@@ -175,6 +175,8 @@ def _rows(conn: sqlite3.Connection, native_id: str, max_messages: int, max_bytes
                          AND NOT COALESCE(withheld, 0)
                          AND (COALESCE(display_kind, '') IN ('', 'steer')
                               OR (display_kind = 'hidden' AND _compressed_summary = 1))
+                         AND typeof(content) = 'text'
+                         AND instr(CAST(content AS BLOB), x'00') = 0
                         THEN content END AS payload
             FROM selected
         )
@@ -301,10 +303,34 @@ def _events(rows: list[sqlite3.Row]) -> tuple[Event, ...]:
     return tuple(events)
 
 
+def _candidates(path, identity, page_size):
+    # Freeze the upper key so concurrent appends cannot keep a pass alive.
+    # Release the page snapshot before opening any per-session transaction.
+    with _snapshot(path, identity) as conn:
+        _check_schema(conn)
+        upper = conn.execute("SELECT MAX(id) FROM sessions").fetchone()[0]
+    last = None
+    while upper is not None:
+        with _snapshot(path, identity) as conn:
+            lower = "" if last is None else "id > ? AND "
+            args = () if last is None else (last,)
+            rows = conn.execute(
+                f"SELECT id, source FROM sessions WHERE {lower}id <= ? ORDER BY id LIMIT ?",
+                (*args, upper, page_size),
+            ).fetchall()
+        if not rows:
+            break
+        yield from rows
+        last = rows[-1]["id"]
+        if last == upper:
+            break
+
+
 def iter_hermes_revisions(
     db_path: Path, *, producer: str, profile: str,
-    max_sessions: int = 1000, max_messages: int = 20000, max_session_bytes: int = 8 * 1024**2,
+    page_size: int = 256, max_messages: int = 20000, max_session_bytes: int = 8 * 1024**2,
     on_deferred: Callable[[str], None] | None = None,
+    on_stale: Callable[[], None] | None = None,
     is_known: Callable[[str], bool] | None = None,
 ) -> Iterator[SessionRevision]:
     """Yield complete revisions, releasing each read transaction before yield.
@@ -313,25 +339,20 @@ def iter_hermes_revisions(
     revision if the caller recognizes its previously captured ID. Missing
     sessions and source failures never withdraw existing evidence.
     """
-    if any(type(n) is not int or n < 1 for n in (max_sessions, max_messages, max_session_bytes)):
+    if any(type(n) is not int or n < 1 for n in (page_size, max_messages, max_session_bytes)):
         raise ValueError("Hermes reader limits must be positive integers")
     _checked_id(producer)
     _checked_id(profile)
     path = db_path.absolute()
     identity = _source_identity(path)
-    with _snapshot(path, identity) as conn:
-        _check_schema(conn)
-        sessions = conn.execute(
-            "SELECT id FROM sessions ORDER BY id LIMIT ?",
-            (max_sessions + 1,),
-        ).fetchall()
-    if len(sessions) > max_sessions:
-        raise HermesReadError("profile_session_limit")
-    for candidate in sessions:
+    for candidate in _candidates(path, identity, page_size):
+        known = False
         try:
             native_id = _checked_id(candidate["id"])
             session_key = _session_key(producer, profile, native_id)
             known = is_known is not None and is_known(session_key)
+            if not known and candidate["source"] in _INTERNAL:
+                continue
             with _snapshot(path, identity) as conn:
                 session = conn.execute(f"""
                     SELECT id, parent_session_id, end_reason, ({_ELIGIBLE}) AS eligible,
@@ -377,4 +398,6 @@ def iter_hermes_revisions(
         except HermesReadError as exc:
             if exc.reason in ("changed_during_read", "source_unavailable") or on_deferred is None:
                 raise
+            if known and on_stale is not None:
+                on_stale()
             on_deferred(exc.reason)
