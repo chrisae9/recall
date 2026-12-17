@@ -16,7 +16,7 @@ from session_search.storage.catalog import Catalog
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(prog="session-search")
+    result = argparse.ArgumentParser(prog="recall")
     default = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     # A separate directory fences the old skill's archive and index formats.
     result.add_argument("--data-dir", type=Path, default=default / "session-search-v1")

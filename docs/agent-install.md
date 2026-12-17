@@ -1,4 +1,4 @@
-# Install Session Search for your user
+# Install Recall for your user
 
 This procedure is for the coding agent performing installation. The intended
 result is working MCP retrieval, an installed retrieval skill, and background
@@ -14,7 +14,7 @@ such as WSL is a separate deployment; verify its source access and user service
 manager rather than assuming native Windows paths or scheduling work there.
 
 Identify the operating system, Python and uv availability, actual Codex home,
-existing Session Search commands, MCP registration, skill, catalog, and scheduled
+existing Recall commands, MCP registration, skill, catalog, and scheduled
 jobs. Resolve paths from this machine; do not copy another installation's paths.
 Keep runtime state outside the checkout. Preserve existing configuration and use
 [the migration guide](migration.md) when legacy data is present. Do not overwrite
@@ -55,14 +55,21 @@ includes NumPy; installing it does not provision a model. Follow
 [local inference preparation](usage.md#offline-local-inference) for native runtime
 requirements and [provider configuration](usage.md#embeddings) for either mode.
 
-The installed executable is `.venv/bin/session-search` inside that checkout.
+When upgrading, change the MCP registration key from `session-search` to `recall`
+and point it at the new executable. Keep the old arguments, token files,
+provider settings, data directories and scheduled jobs. Reconnect the MCP client
+and verify that exactly one Recall registration serves all three tools.
+The distribution name and existing service paths stay unchanged. The
+`session-search` executable remains a compatibility alias.
+
+The installed executable is `.venv/bin/recall` inside that checkout.
 Resolve its absolute path for MCP and scheduler configuration; those processes
 cannot rely on your current shell or an activated virtual environment. Keep the
 checkout in place while those configurations refer to it.
 
-Install [skills/session-search/SKILL.md](../skills/session-search/SKILL.md) into the
+Install [skills/recall/SKILL.md](../skills/recall/SKILL.md) into the
 agent host's recognized skill directory. Preserve any prior skill and its runtime
-data separately. Avoid duplicate skills named `session-search`, including copies
+data separately. Avoid duplicate skills named `recall`, including copies
 reachable through symlinks. The retrieval skill directs normal search behavior;
 this installation guide is not a replacement for it.
 
@@ -84,7 +91,7 @@ native sessions. Raw archival and offload are separate opt-in features, not part
 of this baseline installation.
 
 Register the second command as the agent host's stdio MCP server named
-`session-search`. For Codex, use the [MCP registration instructions](usage.md#agent-interface).
+`recall`. For Codex, use the [MCP registration instructions](usage.md#agent-interface).
 Preserve unrelated MCP settings. Use the exact same data directory for capture and
 retrieval. When enabling embeddings, pass the same embedding configuration to the
 indexer and MCP process; local mode must not enable remote fallback.

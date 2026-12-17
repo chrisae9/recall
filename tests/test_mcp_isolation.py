@@ -55,7 +55,8 @@ async def scenario(source: str, root: Path):
     with (root / 'server-stderr.log').open('w') as errors:
         async with stdio_client(server, errlog=errors) as (read, write):
             async with ClientSession(read, write) as session:
-                await session.initialize()
+                handshake = await session.initialize()
+                assert handshake.serverInfo.name == "recall"
                 listed = await session.list_tools()
                 assert {tool.name for tool in listed.tools} == {'search', 'context', 'status'}
                 assert all(tool.annotations.readOnlyHint for tool in listed.tools)

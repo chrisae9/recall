@@ -16,11 +16,11 @@ This section captures **your own history**. Select its source explicitly and kee
 the destination outside the checkout. Replace the example paths before running:
 
 ```sh
-.venv/bin/session-search --data-dir /absolute/path/search-store init
-.venv/bin/session-search --data-dir /absolute/path/search-store capture \
+.venv/bin/recall --data-dir /absolute/path/search-store init
+.venv/bin/recall --data-dir /absolute/path/search-store capture \
   --codex-home /absolute/path/codex-home --producer workstation
-.venv/bin/session-search --data-dir /absolute/path/search-store search 'backup restore'
-.venv/bin/session-search --data-dir /absolute/path/search-store status
+.venv/bin/recall --data-dir /absolute/path/search-store search 'backup restore'
+.venv/bin/recall --data-dir /absolute/path/search-store status
 ```
 
 Capture defaults to the configured Codex home; `--codex-home` selects a different source. It reads completed JSONL records, preserves a partial tail for a later scan, and never deletes history when a source file disappears. Ownership metadata and response records are scanned in separate passes so ignored raw payloads do not accumulate in memory. Changed files are still reparsed; unchanged files are skipped.
@@ -49,7 +49,7 @@ its result; an old successful run does not establish current capture freshness.
 
 ## Agent interface
 
-Launch `.venv/bin/session-search --data-dir demo-state/local mcp` as a stdio MCP server. It exposes only `search`, `context`, and `status`; capture and administrative maintenance are separate CLI operations. The MCP adapter returns one bounded text payload per tool call to avoid duplicating evidence in structured and text outputs.
+Launch `.venv/bin/recall --data-dir demo-state/local mcp` as a stdio MCP server. It exposes only `search`, `context`, and `status`; capture and administrative maintenance are separate CLI operations. The MCP adapter returns one bounded text payload per tool call to avoid duplicating evidence in structured and text outputs.
 
 Pass the calling thread ID as `current_session_id` on MCP searches. It takes
 precedence over `CODEX_THREAD_ID` in the server environment, which a shared host
@@ -63,7 +63,7 @@ For Codex, [register the installed executable as a stdio server](https://learn.c
 store:
 
 ```sh
-codex mcp add session-search -- /absolute/path/session-search \
+codex mcp add recall -- /absolute/path/recall \
   --data-dir /absolute/path/store mcp
 ```
 
@@ -73,7 +73,7 @@ remain in the token file; do not put token values in command arguments. Install 
 `mcp` extra on the client; remote clients do not need the embedding extra or model
 files. The server configuration applies when Codex loads its MCP connections.
 
-The optional [agent skill](../skills/session-search/SKILL.md) explains evidence
+The optional [agent skill](../skills/recall/SKILL.md) explains evidence
 selection, immutable context, and coverage limits. It uses the three MCP tools and
 does not trigger capture or maintenance during search. When replacing a legacy
 skill, preserve its runtime data separately and avoid installing two skills with
@@ -83,9 +83,9 @@ the same name. Registering MCP alone does not replace legacy skill instructions.
 ## HTTP server and client
 
 ```sh
-.venv/bin/session-search device add workstation \
+.venv/bin/recall device add workstation \
   --registry demo-state/devices.json --output demo-state/workstation.token
-.venv/bin/session-search --data-dir demo-state/server serve \
+.venv/bin/recall --data-dir demo-state/server serve \
   --credentials demo-state/devices.json --port 8765
 ```
 
@@ -100,10 +100,10 @@ Revocation is asynchronous across hosts: an unreachable peer may still accept it
 In another shell:
 
 ```sh
-.venv/bin/session-search --data-dir demo-state/client \
+.venv/bin/recall --data-dir demo-state/client \
   --primary http://127.0.0.1:8765 --token-file demo-state/workstation.token \
   capture --producer workstation
-.venv/bin/session-search --data-dir demo-state/client \
+.venv/bin/recall --data-dir demo-state/client \
   --primary http://127.0.0.1:8765 --token-file demo-state/workstation.token flush
 ```
 
@@ -151,7 +151,7 @@ Run `embed --limit 100` with the same data directory and embedding configuration
 
 ## Client maintenance
 
-Run `session-search --data-dir CLIENT_DATA compact-client` after draining the upload queue to reclaim unused SQLite payload pages. It preserves acknowledgements and capture checkpoints, and defers while capture or flush is busy, any pending/conflicted/rejected work remains, or scratch space is insufficient. It affects only the local upload queue; search catalogs and native session files are untouched.
+Run `recall --data-dir CLIENT_DATA compact-client` after draining the upload queue to reclaim unused SQLite payload pages. It preserves acknowledgements and capture checkpoints, and defers while capture or flush is busy, any pending/conflicted/rejected work remains, or scratch space is insufficient. It affects only the local upload queue; search catalogs and native session files are untouched.
 
 ## Offline installation verification
 
@@ -226,9 +226,9 @@ Set each repository's optional `restore_directory` to an existing scratch direct
 To keep a recovered snapshot for inspection, select one repository from a saved receipt:
 
 ```sh
-session-search restore-backup recovered-snapshot \
+recall restore-backup recovered-snapshot \
   --repositories repositories.json --repository backup-one --receipt receipt.json
-session-search --data-dir recovered-snapshot search "recovery"
+recall --data-dir recovered-snapshot search "recovery"
 ```
 
 The destination must not exist. Recovery checks the repository identity, restores the exact backup ID, and verifies all referenced evidence against the receipt before publishing the destination. Reserve uncompressed restore space beside that destination. Both combined two-repository receipts and individual repository receipts are accepted; restoring one repository does not establish two-repository offload safety.
@@ -242,7 +242,7 @@ Snapshots reject capture, ingestion, and embedding writes. This command does not
 A local semantic installation needs a compatible native `llama-cpp-python` wheel,
 its dependency wheels, and an explicitly provisioned embedding GGUF. Prepare the
 wheel bundle on a connected build host matching the target OS and architecture;
-then install the Session Search wheel with its `local` extra using
+then install the Recall wheel with its `local` extra using
 `uv --offline pip install --no-index --find-links BUNDLE_DIRECTORY WHEEL_PATH[local]`.
 The wheel path with its extra should be shell-quoted. Python and the installer
 must already be available on the offline target.
@@ -314,7 +314,7 @@ against twice the stored text bytes plus a configurable reserve (2 GiB by defaul
 As with other capacity checks, this is a preflight rather than a reservation.
 
 ```sh
-session-search --data-dir DATA_DIRECTORY build-literal-index
+recall --data-dir DATA_DIRECTORY build-literal-index
 ```
 
 Construction, readiness metadata, and the insertion trigger commit together.
@@ -343,7 +343,7 @@ Hybrid search also filters vector candidates through this index, then loads text
 for the final semantic hits. Exact vector scores, filtering, and citations are preserved.
 
 ```sh
-session-search --data-dir DATA_DIRECTORY build-metadata-index
+recall --data-dir DATA_DIRECTORY build-metadata-index
 ```
 
 Construction checks space for three times the indexed metadata bytes plus a
@@ -412,7 +412,7 @@ previously indexed history.
 Apply the file's `search_by_default` values on the primary separately:
 
 ```sh
-session-search --data-dir DATA --providers-config PROVIDERS.toml configure-providers
+recall --data-dir DATA --providers-config PROVIDERS.toml configure-providers
 ```
 
 This changes catalog metadata and publication identity. Replicas inherit the
@@ -451,7 +451,7 @@ discovery with an explicit list. For a local pilot, use a temporary catalog
 and a TOML file containing only the Hermes provider:
 
 ```sh
-session-search --data-dir DATA --providers-config PROVIDERS.toml capture \
+recall --data-dir DATA --providers-config PROVIDERS.toml capture \
   --producer DEVICE --hermes-db 'default=/path/to/hermes/state.db' --max-bytes 16777216
 ```
 
@@ -484,7 +484,7 @@ new capture, disable it on the producer; existing evidence is retained.
 
 Start Pi with `pi --no-session` to use an in-memory session. Pi does not write a
 session-history file for the collector to capture. This setting applies at startup;
-Session Search does not currently provide a per-session capture opt-out for an
+Recall does not currently provide a per-session capture opt-out for an
 already-saved conversation. A prompt asking an agent not to record something does
 not control the background collector. Provider capture toggles stop future capture
 for the whole provider and do not remove previously uploaded evidence. Session

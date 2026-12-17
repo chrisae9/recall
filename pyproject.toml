@@ -12,6 +12,7 @@ license = "Apache-2.0"
 dependencies = []
 
 [project.scripts]
+recall = "session_search.interfaces.cli:main"
 session-search = "session_search.interfaces.cli:main"
 
 [tool.hatch.build.targets.wheel.force-include]

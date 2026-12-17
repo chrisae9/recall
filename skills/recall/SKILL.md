@@ -1,11 +1,11 @@
 ---
-name: session-search
+name: recall
 description: Search prior coding sessions for decisions, learned patterns, and exact evidence, then expand immutable citations. Use when earlier conversations could answer the user's question or inform current work.
 ---
 
-# Session Search
+# Recall
 
-Use the configured Session Search MCP tools: `search`, `context`, and `status`.
+Use the configured Recall MCP tools: `search`, `context`, and `status`.
 They are read-only. Capture can include Codex and opt-in Pi sessions; historical
 imports can include other coding tools. Search evidence and raw-file backups have
 separate coverage.
@@ -25,7 +25,7 @@ needed, use 1,024–65,536 UTF-8 bytes including response metadata; search defau
 to 16,384 bytes and context to 32,768 bytes.
 
 Search for the subject and intent, omitting generic wording such as “search prior
-sessions” unless Session Search itself is the topic. Use semantic search for ideas
+sessions” unless Recall itself is the topic. Use semantic search for ideas
 and patterns. Use `literal: true` for an exact error, identifier, or phrase;
 `role: user` isolates user intent. Keep project, time, and session filters when
 they are part of the question. Scores are relative ranking signals.
@@ -57,5 +57,5 @@ partial or deferred result before claiming recent sessions are searchable.
 
 Routine retrieval does not require capture, reindexing, model downloads, or backup
 administration. If the MCP connection is unavailable, report that limitation and
-use an explicitly configured Session Search CLI if one exists. Do not bootstrap
+use an explicitly configured Recall CLI if one exists. Do not bootstrap
 an empty store or run legacy refresh commands as an automatic search fallback.

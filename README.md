@@ -1,8 +1,10 @@
-# Session Search
+# Recall
 
-![Architecture: a coding agent retrieves cited history through Session Search over MCP. Per-device capture and durable upload queues sync sessions to a shared primary; an optional embedding server and read-only replica support semantic search and failover.](docs/overview.svg)
+![Architecture: a coding agent retrieves cited history through Recall over MCP. Per-device capture and durable upload queues sync sessions to a shared primary; an optional embedding server and read-only replica support semantic search and failover.](docs/overview.svg)
 
-A personal project for searching previous Codex conversations through MCP.
+Recall searches previous Codex, Pi, and Hermes conversations through MCP.
+Register the server as `recall` to use its `search`, `context`, and `status` tools.
+The original `session-search` command remains available for existing jobs.
 It captures session history in the background and returns excerpts with citations
 to the original conversation. I built it so my agent can refer to earlier work
 across sessions.
@@ -16,7 +18,7 @@ combined history. This syncs searchable evidence, not native Codex session lists
 
 For remote use, keep the service behind Tailscale or an equivalent private
 network; do not expose it directly to the public internet. Private networking
-does not replace HTTPS or Session Search device authentication.
+does not replace HTTPS or Recall device authentication.
 
 | Reference | Contents |
 | --- | --- |
