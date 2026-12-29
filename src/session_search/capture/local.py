@@ -115,9 +115,19 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
                  reserve_bytes: int = 64 * 1024 * 1024, max_bytes: int | None = None,
                  source: str = "codex") -> dict:
     path = path.resolve()
-    before = fingerprint(path)
-    if not force and catalog.fingerprint(str(path)) == before:
-        if not archive_raw or catalog.has_raw(str(path), before):
+    before_file = fingerprint(path)
+    checkpoint_key = str(path)
+    agy_meta = None
+    if source == "agy":
+        from session_search.capture.parsers.agy import read_agy_summary_metadata, resolve_agy_location
+        conv_id, agy_home = resolve_agy_location(path)
+        agy_meta = read_agy_summary_metadata(agy_home, conv_id)
+        checkpoint_key = f"agy:{conv_id}"
+        before = canonical_json({"file": before_file, "path": str(path), "meta": agy_meta})
+    else:
+        before = before_file
+    if not force and catalog.fingerprint(checkpoint_key) == before:
+        if not archive_raw or catalog.has_raw(str(path), before_file):
             return {"status": "unchanged"}
     source_bytes = path.stat().st_size
     if max_bytes is not None and source_bytes > max_bytes:
@@ -132,8 +142,10 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=catalog.root) as staging:
         snapshot = Path(staging) / path.name
         complete_bytes, partial_tail = copy_complete_records(path, snapshot)
-        if fingerprint(path) != before:
+        if fingerprint(path) != before_file:
             return {"status": "changed_during_read", "retryable": True}
+        if source == "agy" and complete_bytes == 0:
+            return {"status": "deferred", "reason": "incomplete_transcript", "retryable": True}
         cache = next_checkpoint = None
         parse_work = {"mode": "full", "reused_events": 0}
         if source == "pi":
@@ -141,7 +153,7 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
             session = parse_pi(snapshot)
         elif source == "agy":
             from session_search.capture.parsers.agy import parse_agy
-            session = parse_agy(snapshot, source_path=path)
+            session = parse_agy(snapshot, source_path=path, metadata=agy_meta)
         elif source != "codex":
             raise ValueError("unsupported capture source")
         elif incremental:
@@ -162,13 +174,19 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
                 archived = ObjectStore(catalog.root).put(path, chunked=chunk_raw)
             except SourceChangedError:
                 return {"status": "changed_during_read", "retryable": True}
-            raw = {**archived, "path": str(path), "fingerprint": before}
-            if fingerprint(path) != before:
+            raw = {**archived, "path": str(path), "fingerprint": before_file}
+            if fingerprint(path) != before_file:
                 return {"status": "changed_during_read", "retryable": True}
+        request_id = (
+            uuid.uuid4().hex
+            if source == "agy"
+            else digest(f"{producer}:{path}:{before}:raw={archive_raw}".encode())
+        )
+        ingest_options = {"reactivate": True} if source == "agy" and isinstance(catalog, Catalog) else {}
         receipt = catalog.ingest(
-            session, producer=producer, request_id=digest(
-                f"{producer}:{path}:{before}:raw={archive_raw}".encode()
-            ), checkpoint=(str(path), before), **({"raw": raw} if raw else {}),
+            session, producer=producer, request_id=request_id,
+            checkpoint=(checkpoint_key, before), **({"raw": raw} if raw else {}),
+            **ingest_options,
         )
         if cache is not None:
             parse_work["checkpoint_saved"] = cache.save(path, next_checkpoint)

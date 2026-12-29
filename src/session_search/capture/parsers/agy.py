@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from session_search.capture.parsers.base import (
+    REDACTION_MARKER,
     classify_user_content,
     redact_sensitive_preview,
     redact_sensitive_text,
@@ -25,6 +26,15 @@ _TRAILING_META_RE = re.compile(
     r"<(?P<tag>ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>.*?</(?P=tag)>",
     flags=re.DOTALL,
 )
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)^(?:pass|authorization|[A-Za-z0-9_.-]*(?:"
+    r"api[_-]?key|access[_-]?key|auth[_-]?token|refresh[_-]?token|"
+    r"client[_-]?secret|private[_-]?key|password|passwd|secret|token))$"
+)
+_SAFE_SECRET_VALUES = {
+    "", "none", "null", "true", "false", "unknown", "example", "dummy",
+    "changeme", "redacted", "[redacted]", "<redacted>",
+}
 _TOOL_TEXT_LIMIT = 12000
 
 
@@ -45,15 +55,52 @@ def _decode_tool_arg(value):
     return value
 
 
+def _redact_sensitive_leaf(value):
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _redact_sensitive_leaf(_decode_tool_arg(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_sensitive_leaf(_decode_tool_arg(item)) for item in value]
+    text = str(value)
+    normalized = text.strip().casefold()
+    if (
+        normalized in _SAFE_SECRET_VALUES
+        or REDACTION_MARKER.casefold() in normalized
+        or text.startswith(("$", "${", "<", "["))
+    ):
+        return value
+    return REDACTION_MARKER
+
+
+def _redact_structured(value):
+    decoded = _decode_tool_arg(value)
+    if isinstance(decoded, dict):
+        redacted = {}
+        for key, item in decoded.items():
+            key_text = str(key)
+            if _SENSITIVE_KEY_RE.match(key_text.strip()):
+                redacted[key_text] = _redact_sensitive_leaf(_decode_tool_arg(item))
+            else:
+                redacted[key_text] = _redact_structured(item)
+        return redacted
+    if isinstance(decoded, list):
+        return [_redact_structured(item) for item in decoded]
+    if isinstance(decoded, str):
+        return redact_sensitive_text(decoded)
+    return decoded
+
+
 def _format_tool_call(call: dict) -> str:
     name = str(call.get("name") or "tool").strip() or "tool"
     args = call.get("args")
     if isinstance(args, dict):
-        decoded = {str(k): _decode_tool_arg(v) for k, v in args.items()}
-        serialized = json.dumps(decoded, ensure_ascii=False, sort_keys=True)
+        redacted = _redact_structured(args)
+        serialized = json.dumps(redacted, ensure_ascii=False, sort_keys=True)
         return f"{name} {serialized}"
     if args is not None:
-        return f"{name} {json.dumps(args, ensure_ascii=False)}"
+        redacted = _redact_structured(args)
+        return f"{name} {json.dumps(redacted, ensure_ascii=False, sort_keys=True)}"
     return name
 
 
@@ -76,10 +123,10 @@ def _project_from_workspace_uris(raw: str) -> str:
     return ""
 
 
-def _resolve_source_location(
+def resolve_agy_location(
     path: Path,
-    source_path: Path | None,
-    conversation_id: str | None,
+    source_path: Path | None = None,
+    conversation_id: str | None = None,
 ) -> tuple[str, Path | None]:
     origin = source_path or path
     parents = origin.parents
@@ -97,7 +144,7 @@ def _resolve_source_location(
     return conv_id, agy_home
 
 
-def _read_summary_metadata(agy_home: Path | None, conversation_id: str) -> dict:
+def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> dict:
     if agy_home is None:
         return {}
     db_path = agy_home / "conversation_summaries.db"
@@ -175,8 +222,8 @@ def parse_agy(
     conversation_id: str | None = None,
     metadata: dict | None = None,
 ) -> SessionRevision:
-    conv_id, agy_home = _resolve_source_location(path, source_path, conversation_id)
-    meta = metadata if metadata is not None else _read_summary_metadata(agy_home, conv_id)
+    conv_id, agy_home = resolve_agy_location(path, source_path, conversation_id)
+    meta = metadata if metadata is not None else read_agy_summary_metadata(agy_home, conv_id)
 
     events: list[Event] = []
     seen_keys: set[str] = set()
@@ -193,6 +240,14 @@ def parse_agy(
             key = f"{key}@{line_no}"
         seen_keys.add(key)
         return key
+
+    def optional_str(record: dict, field: str) -> str:
+        value = record.get(field)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError(f"invalid Antigravity {field}")
+        return value
 
     def emit(event_id: str, role: str, text: str, timestamp: str, origin: str, kind: str, *, bounded: bool = False):
         cleaned = (
@@ -215,14 +270,12 @@ def parse_agy(
                 raise ValueError("invalid Antigravity transcript record")
 
             step_key = unique_step_key(record, line_no)
-            timestamp = record.get("created_at") or ""
-            if not isinstance(timestamp, str):
-                raise ValueError("invalid Antigravity timestamp")
+            timestamp = optional_str(record, "created_at")
 
             step_type = record.get("type")
             if step_type == "USER_INPUT":
-                raw_content = record.get("content")
-                if isinstance(raw_content, str) and raw_content.strip():
+                raw_content = optional_str(record, "content")
+                if raw_content.strip():
                     extracted = _extract_user_text(raw_content)
                     if extracted:
                         user_text, user_origin, contexts = classify_user_content(extracted)
@@ -238,10 +291,12 @@ def parse_agy(
                             )
             elif step_type == "PLANNER_RESPONSE":
                 # Deliberately exclude record.get("thinking") from indexed evidence.
-                content = record.get("content")
-                if isinstance(content, str) and content.strip():
+                content = optional_str(record, "content")
+                if content.strip():
                     emit(f"{step_key}:assistant", "assistant", content, timestamp, "assistant", "message")
                 tool_calls = record.get("tool_calls")
+                if tool_calls is not None and not isinstance(tool_calls, list):
+                    raise ValueError("invalid Antigravity tool calls")
                 if isinstance(tool_calls, list):
                     for idx, call in enumerate(tool_calls):
                         if isinstance(call, dict):
@@ -256,11 +311,11 @@ def parse_agy(
                             )
             elif step_type == "GENERIC":
                 parts: list[str] = []
-                content = record.get("content")
-                if isinstance(content, str) and content.strip():
+                content = optional_str(record, "content")
+                if content.strip():
                     parts.append(content)
-                error = record.get("error")
-                if isinstance(error, str) and error.strip() and error.strip() not in (content or ""):
+                error = optional_str(record, "error")
+                if error.strip() and error.strip() not in content:
                     parts.append(f"Error: {error.strip()}")
                 if parts:
                     emit(
@@ -273,8 +328,8 @@ def parse_agy(
                         bounded=True,
                     )
             elif step_type == "SYSTEM_MESSAGE":
-                content = record.get("content")
-                if isinstance(content, str) and content.strip():
+                content = optional_str(record, "content")
+                if content.strip():
                     emit(
                         f"{step_key}:system",
                         "context",

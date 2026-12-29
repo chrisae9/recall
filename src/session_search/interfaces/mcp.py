@@ -78,15 +78,18 @@ def create_mcp(data_dir: Path, client: Client | None = None, provider=None) -> M
         Normally omit budget. It limits serialized JSON output, including metadata, in UTF-8
         bytes (1024–65536 inclusive; default 16384).
         """
-        exclude = list(exclude_sessions or [])
+        exclude = list(dict.fromkeys(exclude_sessions or ()))
         env_current = os.environ.get("CODEX_THREAD_ID")
         if not env_current and (agy_id := os.environ.get("ANTIGRAVITY_CONVERSATION_ID")):
             env_current = agy_id if agy_id.startswith("agy:") else f"agy:{agy_id}"
         current = current_session_id or env_current
         if not include_current_session and current:
-            exclude.append(current)
-            if current_session_id and ":" not in current_session_id and len(exclude) < 100:
-                exclude.append(f"agy:{current_session_id}")
+            additions = [current]
+            if current_session_id and ":" not in current_session_id:
+                additions.append(f"agy:{current_session_id}")
+            for item in additions:
+                if item not in exclude:
+                    exclude.append(item)
         query = SearchQuery(text, literal, role, after, before, project, session_id, producer,
                             tuple(exclude), include_subagents, limit, sources=sources, all_sources=all_sources)
         result = await dispatch(invoke, "search", asdict(query))

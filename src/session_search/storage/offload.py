@@ -33,7 +33,9 @@ def plan_offload(catalog: Catalog, receipt_file: Path, *, now: float | None = No
     objects = ObjectStore(catalog.root)
     for row in catalog.db.execute(
         "SELECT DISTINCT s.* FROM raw_sources s JOIN heads h "
-        "ON h.session_id=s.session_id AND h.revision=s.revision"
+        "ON h.session_id=s.session_id AND h.revision=s.revision "
+        "JOIN revisions r ON r.session_id=s.session_id AND r.revision=s.revision "
+        "WHERE r.source='codex'"
     ):
         path = Path(row["path"])
         try:
@@ -170,7 +172,8 @@ def apply_offload(plan: dict, repositories: list[ResticRepository], *, catalog: 
             # No source path is accepted merely because it appeared in a plan.
             row = catalog.db.execute("SELECT 1 FROM raw_sources s JOIN heads h "
                 "ON h.session_id=s.session_id AND h.revision=s.revision "
-                "WHERE s.path=? AND s.digest=? AND s.revision=?",
+                "JOIN revisions r ON r.session_id=s.session_id AND r.revision=s.revision "
+                "WHERE s.path=? AND s.digest=? AND s.revision=? AND r.source='codex'",
                 (str(path), candidate["digest"], candidate["revision"])).fetchone()
             if not row or path.is_symlink() or fingerprint(path) != candidate["fingerprint"]:
                 skipped += 1

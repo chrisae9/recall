@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import sqlite3
+import time
 
 import pytest
 
@@ -345,6 +347,7 @@ def test_agy_current_thread_exclusion_cli_and_mcp(tmp_path, monkeypatch, capsys)
         assert capture_home(catalog, agy, "device", source="agy")["counts"] == {"captured": 3}
 
     # CLI search honors ANTIGRAVITY_CONVERSATION_ID and excludes parent + subagent tree.
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-current")
     assert main(["--data-dir", str(root), "search", "recovery", "--include-subagents"]) == 0
     cli_hits = json.loads(capsys.readouterr().out)["results"]
@@ -405,3 +408,255 @@ def test_agy_parser_rejects_malformed_input(tmp_path):
     bad_ts.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": 123, "content": "hi"}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError):
         parse_agy(bad_ts)
+
+
+def test_agy_redacts_structured_tool_arguments_before_serialization(tmp_path):
+    home = tmp_path / "agy"
+    path = agy_transcript(home, "conv-secrets", [
+        planner_step(
+            0,
+            tool_calls=[{
+                "name": "http_request",
+                "args": {
+                    "password": json.dumps("super-secret-pass"),
+                    "api_key": "live-key-999999",
+                    "Authorization": "Bearer nested-bearer-secret-12345",
+                    "payload": json.dumps({
+                        "client_secret": "nested-client-secret",
+                        "db_password": "nested-db-password",
+                        "safe_token": "$ENV_TOKEN",
+                        "example_secret": "example",
+                        "max_tokens": 4096,
+                    }),
+                },
+            }],
+        ),
+    ])
+    session = parse_agy(path)
+    text = "\n".join(e.text for e in session.events)
+    for leaked in (
+        "super-secret-pass",
+        "live-key-999999",
+        "nested-bearer-secret-12345",
+        "nested-client-secret",
+        "nested-db-password",
+    ):
+        assert leaked not in text
+    assert "[REDACTED]" in text
+    assert "$ENV_TOKEN" in text
+    assert '"max_tokens": 4096' in text
+
+
+def test_agy_recaptures_when_summary_metadata_becomes_available_and_on_force(tmp_path):
+    home = tmp_path / "agy"
+    agy_transcript(home, "parent-1", [user_step(0, "parent topic alpha")])
+    agy_transcript(home, "child-1", [user_step(0, "child topic alpha")])
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 2}
+        # Before summary DB exists, child is not yet linked to parent.
+        hits_before = catalog.search(SearchQuery("alpha", exclude_sessions=("agy:parent-1",), include_subagents=True))
+        assert {h["citation"]["session_id"] for h in hits_before["results"]} == {"agy:child-1"}
+
+        # Summary DB becomes available later without touching transcript files.
+        create_summaries_db(
+            home,
+            rows=[
+                ("parent-1", "Parent title", '["file:///work/repo"]', "", "", 0, 0),
+                ("child-1", "Child title", '["file:///work/repo"]', "", "parent-1", 1, 1),
+            ],
+        )
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 2}
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"unchanged": 2}
+        # Forced recapture must not raise an idempotency-key conflict.
+        assert capture_home(catalog, home, "device", source="agy", force=True)["counts"] == {"captured": 2}
+
+        hits_after = catalog.search(SearchQuery("alpha", exclude_sessions=("agy:parent-1",), include_subagents=True))
+        assert hits_after["results"] == []
+        scoped = catalog.search(SearchQuery("alpha", project="/work/repo"))
+        assert {h["citation"]["session_id"] for h in scoped["results"]} == {"agy:parent-1"}
+
+
+def test_agy_restores_full_transcript_after_compact_fallback_local_and_remote(tmp_path):
+    from test_raw_reconciliation import setup
+
+    # Local Catalog transition: full -> compact -> full.
+    home = tmp_path / "agy-local"
+    full = agy_transcript(home, "conv-switch", [user_step(0, "untruncated full alpha")],
+                          filename="transcript_full.jsonl")
+    agy_transcript(home, "conv-switch", [user_step(0, "truncated compact beta")],
+                   filename="transcript.jsonl")
+    held = full.with_suffix(".hold")
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 1}
+        assert catalog.search(SearchQuery("untruncated"))["results"]
+        assert not catalog.search(SearchQuery("truncated"))["results"]
+
+        full.rename(held)
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 1}
+        assert not catalog.search(SearchQuery("untruncated"))["results"]
+        assert catalog.search(SearchQuery("truncated"))["results"]
+
+        held.rename(full)
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 1}
+        assert catalog.search(SearchQuery("untruncated"))["results"]
+        assert not catalog.search(SearchQuery("truncated"))["results"]
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"unchanged": 1}
+
+    # Remote sync transition: full -> compact -> full through UploadQueue and server.
+    server, client, _, _ = setup(tmp_path / "remote")
+    config = tmp_path / "providers.toml"
+    config.write_text("[providers.agy]\ncapture_enabled = true\n")
+    remote_agy = tmp_path / "agy-remote"
+    rfull = agy_transcript(remote_agy, "conv-rswitch", [user_step(0, "untruncated remote alpha")],
+                           filename="transcript_full.jsonl")
+    agy_transcript(remote_agy, "conv-rswitch", [user_step(0, "truncated remote beta")],
+                   filename="transcript.jsonl")
+    rheld = rfull.with_suffix(".hold")
+    client_root = tmp_path / "client"
+
+    def run_sync():
+        return sync_once(
+            client_root, tmp_path / "absent", "d", client=client, agy_home=remote_agy,
+            providers_config=config, max_bytes=100000, max_pending_bytes=100000,
+            reserve_bytes=0, archive_raw=True, chunk_raw=True,
+        )
+
+    assert run_sync()["status"] == "complete"
+    assert client.read("search", {"text": "untruncated"})["results"]
+
+    rfull.rename(rheld)
+    assert run_sync()["status"] == "complete"
+    assert not client.read("search", {"text": "untruncated"})["results"]
+    assert client.read("search", {"text": "truncated"})["results"]
+
+    rheld.rename(rfull)
+    assert run_sync()["status"] == "complete"
+    assert client.read("search", {"text": "untruncated"})["results"]
+    assert not client.read("search", {"text": "truncated"})["results"]
+
+
+def test_agy_defers_empty_or_incomplete_transcript_without_wiping_head(tmp_path):
+    home = tmp_path / "agy"
+    agy_transcript(home, "conv-partial", [user_step(0, "compact evidence stays visible")],
+                   filename="transcript.jsonl")
+    full = home / "brain" / "conv-partial" / ".system_generated" / "logs" / "transcript_full.jsonl"
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 1}
+        assert catalog.search(SearchQuery("compact"))["results"]
+
+        # Unfinished first line (no trailing newline) must defer without clearing active head.
+        full.write_text('{"step_index":0,"type":"USER_INPUT"', encoding="utf-8")
+        res = capture_home(catalog, home, "device", source="agy")
+        assert res["status"] == "partial"
+        assert res["counts"] == {"deferred": 1}
+        assert catalog.search(SearchQuery("compact"))["results"]
+
+        # 0-byte file must also defer without clearing active head.
+        full.write_text("", encoding="utf-8")
+        res_empty = capture_home(catalog, home, "device", source="agy")
+        assert res_empty["status"] == "partial"
+        assert res_empty["counts"] == {"deferred": 1}
+        assert catalog.search(SearchQuery("compact"))["results"]
+
+        # Once a complete line lands, capture publishes it.
+        agy_transcript(home, "conv-partial", [user_step(0, "complete full evidence")],
+                       filename="transcript_full.jsonl")
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 1}
+        assert catalog.search(SearchQuery("complete"))["results"]
+
+
+def test_agy_malformed_generic_content_fails_per_file_only(tmp_path):
+    home = tmp_path / "agy"
+    agy_transcript(home, "conv-bad-generic", [
+        {"step_index": 0, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "created_at": "2026-01-01T12:00:00Z", "content": 12345, "error": "boom"},
+    ])
+    agy_transcript(home, "conv-good", [user_step(0, "healthy sibling conversation")])
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        result = capture_home(catalog, home, "device", source="agy")
+        assert result["status"] == "partial"
+        assert result["counts"] == {"captured": 1}
+        assert len(result["errors"]) == 1
+        assert result["errors"][0]["error"] == "ValueError"
+        hits = catalog.search(SearchQuery("healthy"))["results"]
+        assert {h["citation"]["session_id"] for h in hits} == {"agy:conv-good"}
+
+
+def test_agy_raw_archives_are_excluded_from_codex_offload(tmp_path, monkeypatch):
+    from session_search.core.records import canonical_json, digest
+    from session_search.storage import offload as offload_mod
+    from session_search.storage.snapshots import create_snapshot
+
+    home = tmp_path / "agy"
+    path = agy_transcript(home, "conv-old", [user_step(0, "old agy session")])
+    old = time.time() - 40 * 86400
+    os.utime(path, (old, old))
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_file(catalog, path, "device", archive_raw=True, source="agy")["status"] == "captured"
+        snap = create_snapshot(catalog, tmp_path / "snapshot")
+        receipt = {
+            "version": 1,
+            "status": "restore_verified",
+            "receipts": [
+                {"repository": "one", "snapshot": snap["snapshot"]},
+                {"repository": "two", "snapshot": snap["snapshot"]},
+            ],
+        }
+        receipt_path = tmp_path / "receipt.json"
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+        plan = offload_mod.plan_offload(catalog, receipt_path)
+        assert plan["candidates"] == []
+
+        # Even a crafted plan containing the agy raw_sources row must be skipped by apply_offload.
+        raw_row = dict(catalog.db.execute("SELECT * FROM raw_sources").fetchone())
+        crafted = {**plan, "candidates": [raw_row]}
+        crafted.pop("plan_id", None)
+        crafted["plan_id"] = digest(canonical_json(crafted).encode())
+
+        monkeypatch.setattr(offload_mod, "writers_running", lambda: False)
+        monkeypatch.setattr(offload_mod, "verify_offload_backups", lambda *a, **kw: {"status": "restore_verified"})
+        applied = offload_mod.apply_offload(crafted, [], catalog=catalog, expected_plan_id=crafted["plan_id"])
+        assert applied["removed"] == 0
+        assert applied["skipped"] == 1
+        assert path.exists()
+
+
+def test_mcp_rejects_agy_exclusion_overflow_instead_of_silently_dropping(tmp_path):
+    agy = tmp_path / "agy"
+    agy_transcript(agy, "conv-target", [user_step(0, "shared recovery evidence")])
+    agy_transcript(agy, "conv-other", [user_step(0, "shared recovery evidence")])
+
+    root = tmp_path / "catalog"
+    with Catalog(root) as catalog:
+        assert capture_home(catalog, agy, "device", source="agy")["counts"] == {"captured": 2}
+
+    async def run():
+        server = create_mcp(root)
+        # 99 distinct exclusions + bare current_session_id expands to 101 -> must reject, not weaken filter.
+        distinct_99 = [f"other-{i}" for i in range(99)]
+        with pytest.raises(Exception) as exc_info:
+            await server.call_tool("search", {
+                "text": "recovery",
+                "exclude_sessions": distinct_99,
+                "current_session_id": "conv-target",
+            })
+        assert "at most 100" in str(exc_info.value.__cause__ or exc_info.value)
+
+        # Duplicates in exclude_sessions are deduplicated so the request still succeeds and excludes agy:conv-target.
+        dups_99 = ["other-dup"] * 99
+        response = await server.call_tool("search", {
+            "text": "recovery",
+            "exclude_sessions": dups_99,
+            "current_session_id": "conv-target",
+        })
+        data = json.loads(response.content[0].text)
+        assert data["current_thread_exclusion"] == "applied"
+        assert {r["citation"]["session_id"] for r in data["results"]} == {"agy:conv-other"}
+
+    asyncio.run(run())
