@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import re
 import sqlite3
@@ -18,12 +19,12 @@ from session_search.capture.parsers.base import (
 )
 from session_search.core.records import Event, SessionRevision
 
-_USER_REQUEST_RE = re.compile(
-    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
+_TRAILING_BLOCK_RE = re.compile(
+    r"\s*<(?P<tag>ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>.*?</(?P=tag)>\s*\Z",
     flags=re.DOTALL,
 )
-_TRAILING_META_RE = re.compile(
-    r"<(?P<tag>ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>.*?</(?P=tag)>",
+_OUTER_USER_REQUEST_RE = re.compile(
+    r"^\s*<USER_REQUEST>\r?\n?(.*)\r?\n?</USER_REQUEST>\s*\Z",
     flags=re.DOTALL,
 )
 _SENSITIVE_KEY_PATTERN = (
@@ -45,21 +46,43 @@ _SAFE_SECRET_VALUES = {
     "changeme", "redacted", "[redacted]", "<redacted>",
 }
 _TOOL_TEXT_LIMIT = 12000
+_MAX_STRUCTURED_DEPTH = 32
+_SUMMARY_PAGE_SIZE = 256
+
+EMPTY_AGY_METADATA = {
+    "title": "",
+    "project": "",
+    "parent_conversation_id": None,
+    "is_subagent": False,
+}
+
+
+def _empty_metadata() -> dict:
+    return dict(EMPTY_AGY_METADATA)
+
+
+def _reject_json_constant(token: str):
+    raise ValueError(f"non-standard JSON constant: {token}")
 
 
 def _extract_user_text(content: str) -> str:
-    requests = [match.strip() for match in _USER_REQUEST_RE.findall(content) if match.strip()]
-    if requests:
-        return "\n\n".join(requests)
-    cleaned = _TRAILING_META_RE.sub("", content).strip()
-    return strip_injected_context_text(cleaned).strip()
+    cleaned = content
+    while True:
+        updated = _TRAILING_BLOCK_RE.sub("", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    match = _OUTER_USER_REQUEST_RE.match(cleaned)
+    if match:
+        return match.group(1).strip()
+    return strip_injected_context_text(cleaned.strip()).strip()
 
 
 def _decode_tool_arg(value):
     if isinstance(value, str):
         try:
-            return json.loads(value)
-        except ValueError:
+            return json.loads(value, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
             return value
     return value
 
@@ -74,13 +97,21 @@ def _is_safe_secret_placeholder(text: str) -> bool:
     )
 
 
-def _redact_sensitive_leaf(value):
+def _redact_sensitive_leaf(value, *, depth: int = 0):
     if value is None or isinstance(value, bool):
         return value
+    if depth >= _MAX_STRUCTURED_DEPTH:
+        return REDACTION_MARKER
     if isinstance(value, dict):
-        return {str(k): _redact_sensitive_leaf(_decode_tool_arg(v)) for k, v in value.items()}
+        return {
+            str(k): _redact_sensitive_leaf(_decode_tool_arg(v), depth=depth + 1)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
-        return [_redact_sensitive_leaf(_decode_tool_arg(item)) for item in value]
+        return [
+            _redact_sensitive_leaf(_decode_tool_arg(item), depth=depth + 1)
+            for item in value
+        ]
     if _is_safe_secret_placeholder(str(value)):
         return value
     return REDACTION_MARKER
@@ -91,8 +122,8 @@ def _redact_json_pairs_in_text(text: str) -> str:
         raw = match.group("value")
         if raw.startswith('"'):
             try:
-                decoded = json.loads(raw)
-            except ValueError:
+                decoded = json.loads(raw, parse_constant=_reject_json_constant)
+            except (ValueError, RecursionError):
                 decoded = raw[1:-1]
             if isinstance(decoded, str) and _is_safe_secret_placeholder(decoded):
                 return match.group(0)
@@ -107,19 +138,23 @@ def _redact_json_pairs_in_text(text: str) -> str:
     return text
 
 
-def _redact_structured(value):
+def _redact_structured(value, *, depth: int = 0):
+    if depth >= _MAX_STRUCTURED_DEPTH:
+        if isinstance(value, str):
+            return redact_sensitive_text(_redact_json_pairs_in_text(value))
+        return REDACTION_MARKER
     decoded = _decode_tool_arg(value)
     if isinstance(decoded, dict):
         redacted = {}
         for key, item in decoded.items():
             key_text = str(key)
             if _SENSITIVE_KEY_RE.match(key_text.strip()):
-                redacted[key_text] = _redact_sensitive_leaf(_decode_tool_arg(item))
+                redacted[key_text] = _redact_sensitive_leaf(_decode_tool_arg(item), depth=depth + 1)
             else:
-                redacted[key_text] = _redact_structured(item)
+                redacted[key_text] = _redact_structured(item, depth=depth + 1)
         return redacted
     if isinstance(decoded, list):
-        return [_redact_structured(item) for item in decoded]
+        return [_redact_structured(item, depth=depth + 1) for item in decoded]
     if isinstance(decoded, str):
         return redact_sensitive_text(_redact_json_pairs_in_text(decoded))
     return decoded
@@ -129,24 +164,21 @@ def _redact_tool_result_text(text: str) -> str:
     stripped = text.strip()
     if stripped.startswith(("{", "[")):
         try:
-            parsed = json.loads(stripped)
-        except ValueError:
+            parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
             parsed = None
         if isinstance(parsed, (dict, list)):
-            return json.dumps(_redact_structured(parsed), ensure_ascii=False, sort_keys=True)
+            return json.dumps(_redact_structured(parsed), ensure_ascii=False, allow_nan=False, sort_keys=True)
     return _redact_json_pairs_in_text(text)
 
 
 def _format_tool_call(call: dict) -> str:
     name = str(call.get("name") or "tool").strip() or "tool"
     args = call.get("args")
-    if isinstance(args, dict):
-        redacted = _redact_structured(args)
-        serialized = json.dumps(redacted, ensure_ascii=False, sort_keys=True)
-        return f"{name} {serialized}"
     if args is not None:
         redacted = _redact_structured(args)
-        return f"{name} {json.dumps(redacted, ensure_ascii=False, sort_keys=True)}"
+        serialized = json.dumps(redacted, ensure_ascii=False, allow_nan=False, sort_keys=True)
+        return f"{name} {serialized}"
     return name
 
 
@@ -190,25 +222,33 @@ def resolve_agy_location(
     return conv_id, agy_home
 
 
-def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> tuple[dict | None, str]:
-    """Read sanitized summary metadata, distinguishing absence from transient DB errors.
+def read_agy_summary_metadata_batch(
+    agy_home: Path | None,
+    conversation_ids: Iterable[str],
+) -> tuple[dict[str, dict] | None, str]:
+    """Read sanitized summary metadata in one short read-only transaction.
 
-    Returns ``(metadata, status)`` where ``status`` is one of ``"ok"``, ``"absent"``,
-    ``"locked"``, or ``"unreadable"``. Titles and project paths are redacted before return.
+    Returns ``(metadata_by_id, status)`` where ``status`` is one of ``"ok"``,
+    ``"absent"``, ``"locked"``, or ``"unreadable"``. Titles and project paths
+    are redacted before return, and missing rows map to canonical empty metadata.
     """
+    ids = list(dict.fromkeys(cid for cid in conversation_ids if isinstance(cid, str) and cid))
+    if not ids:
+        return {}, "ok"
     if agy_home is None:
-        return {}, "absent"
+        return {cid: _empty_metadata() for cid in ids}, "absent"
     db_path = agy_home / "conversation_summaries.db"
-    if not db_path.is_file():
-        return {}, "absent"
+    if db_path.is_symlink() or not db_path.is_file():
+        return {cid: _empty_metadata() for cid in ids}, "absent"
     try:
         conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
             conn.execute("PRAGMA trusted_schema = OFF")
-            deadline = time.monotonic() + 1.0
+            deadline = time.monotonic() + 2.0
             conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            conn.execute("BEGIN")
             cols = {
                 row[1]
                 for row in conn.execute("PRAGMA table_info(conversation_summaries)")
@@ -225,43 +265,57 @@ def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> tu
                 if col in cols
             ]
             if not wanted or "conversation_id" not in cols:
-                return {}, "ok"
-            row = conn.execute(
-                f"SELECT {', '.join(wanted)} FROM conversation_summaries WHERE conversation_id = ?",
-                (conversation_id,),
-            ).fetchone()
-            meta: dict = {}
-            if row is not None:
-                for col in wanted:
-                    meta[col] = row[col]
-            parent = (
-                str(meta.get("parent_conversation_id") or "").strip()
-                or str(meta.get("spawner_conversation_id") or "").strip()
-            )
-            if not parent:
-                has_parents = conn.execute(
+                return {cid: _empty_metadata() for cid in ids}, "ok"
+            has_parents = bool(
+                conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_parents'"
                 ).fetchone()
+            )
+            results = {cid: _empty_metadata() for cid in ids}
+            for start in range(0, len(ids), _SUMMARY_PAGE_SIZE):
+                chunk = ids[start:start + _SUMMARY_PAGE_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows_by_id: dict[str, dict] = {}
+                for row in conn.execute(
+                    f"SELECT conversation_id, {', '.join(wanted)} FROM conversation_summaries "
+                    f"WHERE conversation_id IN ({placeholders})",
+                    chunk,
+                ):
+                    rows_by_id[str(row["conversation_id"])] = {col: row[col] for col in wanted}
+                parents_by_id: dict[str, str] = {}
                 if has_parents:
-                    prow = conn.execute(
-                        "SELECT parent_id FROM conversation_parents WHERE conversation_id = ?",
-                        (conversation_id,),
-                    ).fetchone()
-                    if prow and prow[0]:
-                        parent = str(prow[0]).strip()
-            depth = meta.get("nesting_depth") or 0
-            try:
-                depth_int = int(depth)
-            except (TypeError, ValueError):
-                depth_int = 0
-            return {
-                "title": redact_sensitive_text(str(meta.get("title") or "").strip()),
-                "project": redact_sensitive_text(
-                    _project_from_workspace_uris(str(meta.get("workspace_uris") or ""))
-                ),
-                "parent_conversation_id": parent or None,
-                "is_subagent": bool(parent) or depth_int > 0,
-            }, "ok"
+                    for prow in conn.execute(
+                        f"SELECT conversation_id, parent_id FROM conversation_parents "
+                        f"WHERE conversation_id IN ({placeholders})",
+                        chunk,
+                    ):
+                        if prow["parent_id"]:
+                            parents_by_id[str(prow["conversation_id"])] = str(prow["parent_id"]).strip()
+                for cid in chunk:
+                    meta = rows_by_id.get(cid)
+                    fallback_parent = parents_by_id.get(cid, "")
+                    if meta is None and not fallback_parent:
+                        continue
+                    meta = meta or {}
+                    parent = (
+                        str(meta.get("parent_conversation_id") or "").strip()
+                        or str(meta.get("spawner_conversation_id") or "").strip()
+                        or fallback_parent
+                    )
+                    depth = meta.get("nesting_depth") or 0
+                    try:
+                        depth_int = int(depth)
+                    except (TypeError, ValueError):
+                        depth_int = 0
+                    results[cid] = {
+                        "title": redact_sensitive_text(str(meta.get("title") or "").strip()),
+                        "project": redact_sensitive_text(
+                            _project_from_workspace_uris(str(meta.get("workspace_uris") or ""))
+                        ),
+                        "parent_conversation_id": parent or None,
+                        "is_subagent": bool(parent) or depth_int > 0,
+                    }
+            return results, "ok"
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -271,6 +325,14 @@ def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> tu
         return None, "unreadable"
     except (OSError, ValueError, TypeError):
         return None, "unreadable"
+
+
+def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> tuple[dict | None, str]:
+    """Read sanitized summary metadata for one conversation."""
+    batch, status = read_agy_summary_metadata_batch(agy_home, (conversation_id,))
+    if batch is None:
+        return None, status
+    return batch.get(conversation_id, _empty_metadata()), status
 
 
 def parse_agy(
@@ -285,7 +347,7 @@ def parse_agy(
         meta = metadata
     else:
         loaded, _ = read_agy_summary_metadata(agy_home, conv_id)
-        meta = loaded or {}
+        meta = loaded if loaded is not None else _empty_metadata()
 
     events: list[Event] = []
     seen_keys: set[str] = set()
@@ -312,10 +374,11 @@ def parse_agy(
         return value
 
     def emit(event_id: str, role: str, text: str, timestamp: str, origin: str, kind: str, *, bounded: bool = False):
+        pre_redacted = _redact_json_pairs_in_text(text)
         cleaned = (
-            redact_sensitive_preview(text, _TOOL_TEXT_LIMIT)
+            redact_sensitive_preview(pre_redacted, _TOOL_TEXT_LIMIT)
             if bounded
-            else redact_sensitive_text(text)
+            else redact_sensitive_text(pre_redacted)
         )
         if cleaned.strip():
             events.append(Event(event_id, role, cleaned, timestamp, origin, kind))

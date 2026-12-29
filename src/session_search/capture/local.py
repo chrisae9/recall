@@ -97,7 +97,7 @@ def _validate_raw_options(catalog, archive_raw: bool, chunk_raw: bool) -> None:
 def capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: bool = False,
                  force: bool = False, chunk_raw: bool = False, incremental: bool = False,
                  reserve_bytes: int = 64 * 1024 * 1024, max_bytes: int | None = None,
-                 source: str = "codex") -> dict:
+                 source: str = "codex", agy_summary: tuple[dict | None, str] | None = None) -> dict:
     _validate_raw_options(catalog, archive_raw, chunk_raw)
     if type(reserve_bytes) is not int or reserve_bytes < 0:
         raise ValueError("capture reserve must be a nonnegative byte count")
@@ -107,29 +107,37 @@ def capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: bo
     # committed, even when another process finishes uploading the same object.
     with getattr(catalog, "capture_guard", nullcontext)():
         return _capture_file(catalog, path, producer, archive_raw=archive_raw, force=force,
-                             chunk_raw=chunk_raw, incremental=incremental, reserve_bytes=reserve_bytes, max_bytes=max_bytes, source=source)
+                             chunk_raw=chunk_raw, incremental=incremental, reserve_bytes=reserve_bytes,
+                             max_bytes=max_bytes, source=source, agy_summary=agy_summary)
 
 
 def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: bool = False,
                   force: bool = False, chunk_raw: bool = False, incremental: bool = False,
                  reserve_bytes: int = 64 * 1024 * 1024, max_bytes: int | None = None,
-                 source: str = "codex") -> dict:
+                 source: str = "codex", agy_summary: tuple[dict | None, str] | None = None) -> dict:
     path = path.resolve()
     before_file = fingerprint(path)
     checkpoint_key = str(path)
     agy_meta = None
     if source == "agy":
-        from session_search.capture.parsers.agy import read_agy_summary_metadata, resolve_agy_location
+        from session_search.capture.parsers.agy import (
+            EMPTY_AGY_METADATA,
+            read_agy_summary_metadata,
+            resolve_agy_location,
+        )
         conv_id, agy_home = resolve_agy_location(path)
         checkpoint_key = f"agy:{conv_id}"
         previous_checkpoint = catalog.fingerprint(checkpoint_key)
-        agy_meta, meta_status = read_agy_summary_metadata(agy_home, conv_id)
+        if agy_summary is not None:
+            agy_meta, meta_status = agy_summary
+        else:
+            agy_meta, meta_status = read_agy_summary_metadata(agy_home, conv_id)
         if agy_meta is None:
             # Never strip previously captured parent/project metadata during a
             # summary DB outage, and defer transient locks on first capture too.
             if meta_status == "locked" or previous_checkpoint is not None:
                 return {"status": "deferred", "reason": "summary_unavailable", "retryable": True}
-            agy_meta = {}
+            agy_meta = dict(EMPTY_AGY_METADATA)
         meta_digest = digest(canonical_json(agy_meta).encode())
         before = canonical_json({"file": before_file, "path": str(path), "meta_digest": meta_digest})
     else:
@@ -221,17 +229,26 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
     errors = []
     if source == "agy":
         directory = home / "brain"
-        if directory.exists():
+        if directory.exists() and not directory.is_symlink():
             accessible_roots += 1
             for conv_dir in sorted(directory.iterdir()):
-                if not conv_dir.is_dir():
+                if conv_dir.is_symlink() or not conv_dir.is_dir():
                     continue
-                logs_dir = conv_dir / ".system_generated" / "logs"
-                candidate = logs_dir / "transcript_full.jsonl"
-                if not candidate.is_file():
-                    candidate = logs_dir / "transcript.jsonl"
-                if candidate.is_file():
-                    files[conv_dir.name] = candidate
+                sys_dir = conv_dir / ".system_generated"
+                if sys_dir.is_symlink() or not sys_dir.is_dir():
+                    continue
+                logs_dir = sys_dir / "logs"
+                if logs_dir.is_symlink() or not logs_dir.is_dir():
+                    continue
+                full_candidate = logs_dir / "transcript_full.jsonl"
+                if full_candidate.is_symlink():
+                    continue
+                if full_candidate.is_file():
+                    files[conv_dir.name] = full_candidate
+                    continue
+                compact_candidate = logs_dir / "transcript.jsonl"
+                if not compact_candidate.is_symlink() and compact_candidate.is_file():
+                    files[conv_dir.name] = compact_candidate
     else:
         for name in (("sessions",) if source == "pi" else ("archived_sessions", "sessions")):
             directory = home / name
@@ -239,20 +256,32 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
                 accessible_roots += 1
                 for path in directory.rglob("*.jsonl"):
                     files[str(path) if source == "pi" else _session_id_from_path(path)] = path
+    agy_summaries: tuple[dict[str, dict] | None, str] | None = None
+    if source == "agy" and files:
+        from session_search.capture.parsers.agy import read_agy_summary_metadata_batch
+        agy_summaries = read_agy_summary_metadata_batch(home, files.keys())
     counts: dict[str, int] = {}
+    deferrals: Counter[str] = Counter()
     admitted_bytes = 0
     parser_counts = {"full": 0, "incremental": 0, "reused_events": 0, "checkpoints_saved": 0}
-    for path in sorted(files.values()):
+    for key, path in sorted(files.items(), key=lambda item: item[1]):
         attempt_bytes = 0
         try:
             attempt_bytes = path.stat().st_size
+            summary_arg = None
+            if agy_summaries is not None:
+                batch_map, batch_status = agy_summaries
+                summary_arg = (None if batch_map is None else batch_map.get(key), batch_status)
             result = capture_file(catalog, path, producer, archive_raw=archive_raw, force=force,
                                   chunk_raw=chunk_raw, incremental=incremental, reserve_bytes=reserve_bytes, source=source,
-                                  max_bytes=None if max_bytes is None else max(0, max_bytes - admitted_bytes))
+                                  max_bytes=None if max_bytes is None else max(0, max_bytes - admitted_bytes),
+                                  agy_summary=summary_arg)
             if result["status"] not in {"unchanged", "deferred"}:
                 admitted_bytes += result.get("source_bytes", attempt_bytes)
             elif result.get("scanned_bytes"):
                 admitted_bytes += result["scanned_bytes"]
+            if result["status"] == "deferred" and isinstance(result.get("reason"), str):
+                deferrals[result["reason"]] += 1
             if "parser" in result:
                 parsed = result["parser"]
                 parser_counts[parsed["mode"]] += 1
@@ -270,6 +299,7 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
     else:
         state = "complete" if files else "empty" if accessible_roots else "unavailable"
     return {"version": 1, "status": state, "counts": counts, "errors": errors,
+            **({"deferrals": dict(deferrals)} if deferrals else {}),
             "discovered": len(files), "raw_archival_enabled": archive_raw, "admitted_source_bytes": admitted_bytes,
             "parser": parser_counts}
 
