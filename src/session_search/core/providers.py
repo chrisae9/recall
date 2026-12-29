@@ -4,13 +4,13 @@ import tomllib
 from pathlib import Path
 
 
-LIVE_CAPTURE_PROVIDERS = frozenset({"codex", "pi", "hermes"})
+LIVE_CAPTURE_PROVIDERS = frozenset({"codex", "pi", "hermes", "agy"})
 
 
 def load_providers(path: Path | None) -> dict:
     if path is None:
         return {"codex": {"capture_enabled": True}, "pi": {"capture_enabled": False},
-                "hermes": {"capture_enabled": True}}
+                "hermes": {"capture_enabled": True}, "agy": {"capture_enabled": False}}
     with path.open("rb") as stream:
         config = tomllib.load(stream)
     if set(config) != {"providers"} or not isinstance(config["providers"], dict):

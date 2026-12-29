@@ -312,7 +312,7 @@ class Catalog:
                                (path, fingerprint)).fetchone() is not None
 
     def source_defaults(self):
-        defaults = {"pi": True, "pi-legacy": True, "hermes": True}
+        defaults = {"pi": True, "pi-legacy": True, "hermes": True, "agy": True}
         if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='source_defaults'").fetchone():
             defaults.update({("pi-legacy" if r[0] == "pi-dev" else r[0]): bool(r[1])
                              for r in self.db.execute(

@@ -139,6 +139,9 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
         if source == "pi":
             from session_search.capture.parsers.pi import parse_pi
             session = parse_pi(snapshot)
+        elif source == "agy":
+            from session_search.capture.parsers.agy import parse_agy
+            session = parse_agy(snapshot, source_path=path)
         elif source != "codex":
             raise ValueError("unsupported capture source")
         elif incremental:
@@ -186,12 +189,26 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
     files = {}
     accessible_roots = 0
     errors = []
-    for name in (("sessions",) if source == "pi" else ("archived_sessions", "sessions")):
-        directory = home / name
+    if source == "agy":
+        directory = home / "brain"
         if directory.exists():
             accessible_roots += 1
-            for path in directory.rglob("*.jsonl"):
-                files[str(path) if source == "pi" else _session_id_from_path(path)] = path
+            for conv_dir in sorted(directory.iterdir()):
+                if not conv_dir.is_dir():
+                    continue
+                logs_dir = conv_dir / ".system_generated" / "logs"
+                candidate = logs_dir / "transcript_full.jsonl"
+                if not candidate.is_file():
+                    candidate = logs_dir / "transcript.jsonl"
+                if candidate.is_file():
+                    files[conv_dir.name] = candidate
+    else:
+        for name in (("sessions",) if source == "pi" else ("archived_sessions", "sessions")):
+            directory = home / name
+            if directory.exists():
+                accessible_roots += 1
+                for path in directory.rglob("*.jsonl"):
+                    files[str(path) if source == "pi" else _session_id_from_path(path)] = path
     counts: dict[str, int] = {}
     admitted_bytes = 0
     parser_counts = {"full": 0, "incremental": 0, "reused_events": 0, "checkpoints_saved": 0}
@@ -320,7 +337,7 @@ def capture_hermes(catalog, inputs, producer, *, max_bytes=None,
 
 
 def capture_providers(catalog, home, producer, *, pi_home=None, hermes_dbs=None,
-                      providers_config=None, **options):
+                      agy_home=None, providers_config=None, **options):
     from session_search.core.providers import load_providers
     settings = load_providers(providers_config)
     inputs = hermes_inputs(settings, hermes_dbs)
@@ -329,7 +346,12 @@ def capture_providers(catalog, home, producer, *, pi_home=None, hermes_dbs=None,
         return capture_home(catalog, home, producer, **options)
     remaining = options.pop("max_bytes", None)
     results = {}
-    for source, directory in (("codex", home), ("pi", pi_home or Path.home() / ".pi/agent")):
+    default_agy = Path(os.environ.get("AGY_HOME") or Path.home() / ".gemini/antigravity-cli").expanduser()
+    for source, directory in (
+        ("codex", home),
+        ("pi", pi_home or Path.home() / ".pi/agent"),
+        ("agy", agy_home or default_agy),
+    ):
         if not settings.get(source, {}).get("capture_enabled", False):
             results[source] = {"status": "disabled"}
             continue

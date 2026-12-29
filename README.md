@@ -7,7 +7,7 @@ behind a result, even after the conversation changes.
 
 ![Architecture: a coding agent retrieves cited history through Recall over MCP. Per-device capture and durable upload queues sync sessions to a shared primary; an optional embedding server and read-only replica support semantic search and failover.](docs/overview.svg)
 
-Recall captures Codex, Pi and Hermes conversations in the background.
+Recall captures Codex, Pi, Hermes and Antigravity (`agy`) conversations in the background.
 Register `recall` as an MCP server to search history, expand a citation with
 `context` and check coverage with `status`.
 

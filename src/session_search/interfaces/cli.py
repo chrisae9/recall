@@ -172,6 +172,8 @@ def parser() -> argparse.ArgumentParser:
     search.add_argument("--all-sources", action="store_true")
     capture.add_argument("--pi-home", type=Path, help="Pi agent directory containing sessions")
     sync.add_argument("--pi-home", type=Path, help="Pi agent directory containing sessions")
+    capture.add_argument("--agy-home", type=Path, help="Antigravity data directory containing brain sessions")
+    sync.add_argument("--agy-home", type=Path, help="Antigravity data directory containing brain sessions")
     for command in (capture, sync):
         command.add_argument("--hermes-db", action="append", metavar="PROFILE=PATH",
                              help="explicit Hermes profile database; repeat for additional profiles")
@@ -397,7 +399,7 @@ def main(argv=None) -> int:
                                max_bytes=args.max_bytes, max_pending_bytes=args.max_pending_bytes,
                                reserve_bytes=args.reserve_bytes, archive_raw=args.archive_raw,
                                chunk_raw=args.chunk_raw, incremental=args.incremental, flush_limit=args.flush_limit,
-                               pi_home=args.pi_home, hermes_dbs=args.hermes_db,
+                               pi_home=args.pi_home, hermes_dbs=args.hermes_db, agy_home=args.agy_home,
                                providers_config=args.providers_config)
             print(canonical_json(output))
             return 0
@@ -435,13 +437,13 @@ def main(argv=None) -> int:
                           "local_capture_sync": capture_status(args.data_dir)}
             elif args.command == "capture":
                 output = capture_providers(catalog, args.codex_home, args.producer,
-                                      pi_home=args.pi_home, hermes_dbs=args.hermes_db,
+                                      pi_home=args.pi_home, hermes_dbs=args.hermes_db, agy_home=args.agy_home,
                                       providers_config=args.providers_config, archive_raw=args.archive_raw,
                                       force=args.force, chunk_raw=args.chunk_raw, incremental=args.incremental,
                                   max_bytes=args.max_bytes, reserve_bytes=args.reserve_bytes)
             elif args.command == "search":
                 exclude = list(args.exclude_session)
-                current = os.environ.get("CODEX_THREAD_ID")
+                current = _env_current_session()
                 if current and not args.include_current_session:
                     exclude.append(current)
                 query = SearchQuery(
@@ -473,13 +475,21 @@ def main(argv=None) -> int:
         return 2
 
 
+def _env_current_session() -> str | None:
+    if current := os.environ.get("CODEX_THREAD_ID"):
+        return current
+    if agy_id := os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return agy_id if agy_id.startswith("agy:") else f"agy:{agy_id}"
+    return None
+
+
 def remote_command(args, client: Client) -> dict:
     from session_search.interfaces.capture_status import with_outage_capture_status
     from dataclasses import asdict
     if args.command == "capture":
         with UploadQueue(args.data_dir) as queue:
             result = capture_providers(queue, args.codex_home, args.producer,
-                                  pi_home=args.pi_home, hermes_dbs=args.hermes_db,
+                                  pi_home=args.pi_home, hermes_dbs=args.hermes_db, agy_home=args.agy_home,
                                   providers_config=args.providers_config, archive_raw=args.archive_raw,
                                   force=args.force, chunk_raw=args.chunk_raw, incremental=args.incremental,
                                   max_bytes=args.max_bytes, reserve_bytes=args.reserve_bytes)
@@ -506,8 +516,9 @@ def remote_command(args, client: Client) -> dict:
             "citations": json.loads(args.citations), "neighbors": args.neighbors,
             "budget": args.budget}), args.data_dir), args.budget)
     exclude = list(args.exclude_session)
-    if not args.include_current_session and os.environ.get("CODEX_THREAD_ID"):
-        exclude.append(os.environ["CODEX_THREAD_ID"])
+    current = _env_current_session()
+    if not args.include_current_session and current:
+        exclude.append(current)
     query = SearchQuery(args.query, args.literal, args.role, args.after, args.before,
                         args.project, args.session_id, args.producer, tuple(exclude),
                         args.include_subagents, args.limit, sources=args.sources, all_sources=args.all_sources)

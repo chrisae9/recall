@@ -91,7 +91,8 @@ native sessions. Raw archival and offload are separate opt-in features, not part
 of this baseline installation.
 
 Register the second command as the agent host's stdio MCP server named
-`recall`. For Codex, use the [MCP registration instructions](usage.md#agent-interface).
+`recall`. For Codex or Antigravity (`agy`), use the
+[MCP registration instructions](usage.md#agent-interface).
 Preserve unrelated MCP settings. Use the exact same data directory for capture and
 retrieval. When enabling embeddings, pass the same embedding configuration to the
 indexer and MCP process; local mode must not enable remote fallback.
