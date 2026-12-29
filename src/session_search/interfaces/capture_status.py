@@ -39,7 +39,8 @@ def _provider_summary(data: dict) -> dict:
     allowed = {'session_byte_limit', 'session_row_limit', 'compression_lineage',
                'source_read_budget', 'source_read_error', 'source_busy', 'invalid_session_identity',
                'invalid_absorbed_message_uids', 'invalid_message_timestamp',
-               'capture_byte_budget', 'insufficient_staging_space'}
+               'capture_byte_budget', 'insufficient_staging_space',
+               'incomplete_transcript', 'summary_unavailable'}
     reasons = data.get('deferrals', {})
     if not isinstance(reasons, dict):
         raise ValueError('invalid deferrals')

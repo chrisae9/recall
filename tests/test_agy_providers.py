@@ -799,3 +799,142 @@ def test_agy_touch_timestamp_only_with_archive_raw_settles_to_unchanged(tmp_path
         assert capture_file(catalog, path, "device", archive_raw=True, source="agy")["status"] == "unchanged"
         assert catalog.publication() == pub_before
         assert catalog.db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == receipts_before
+
+
+def test_agy_handles_nan_infinity_deep_nesting_and_json_secrets_in_all_roles(tmp_path):
+    home = tmp_path / "agy"
+    deep: dict = {"api_key": "deep-nested-secret-999"}
+    for _ in range(50):
+        deep = {"wrap": deep}
+    path = agy_transcript(home, "conv-hardening", [
+        user_step(0, 'check config {"api_key": "user-json-secret-111"}'),
+        planner_step(
+            1,
+            content='example reply {"password": "assistant-json-secret-222"}',
+            tool_calls=[{
+                "name": "eval_num",
+                "args": {
+                    "x": "NaN",
+                    "y": "Infinity",
+                    "z": "-Infinity",
+                    "deep": deep,
+                },
+            }],
+        ),
+        {"step_index": 2, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-01-01T12:00:02Z", "content": 'notice {"auth_token": "system-json-secret-333"}'},
+    ])
+    session = parse_agy(path)
+    all_text = "\n".join(e.text for e in session.events)
+    for leaked in (
+        "deep-nested-secret-999",
+        "user-json-secret-111",
+        "assistant-json-secret-222",
+        "system-json-secret-333",
+    ):
+        assert leaked not in all_text
+    tool_event = next(e for e in session.events if e.kind == "tool_use")
+    assert '"x": "NaN"' in tool_event.text
+    assert '"y": "Infinity"' in tool_event.text
+    assert '"z": "-Infinity"' in tool_event.text
+
+
+def test_agy_outer_user_request_preserves_embedded_closing_tag(tmp_path):
+    home = tmp_path / "agy"
+    prompt = "How do I parse <USER_REQUEST>foo</USER_REQUEST> in Python?"
+    raw = (
+        f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>\n<SKILL><ID>demo</ID></SKILL>\n</ADDITIONAL_METADATA>\n"
+        "<USER_SETTINGS_CHANGE>\nModel set.\n</USER_SETTINGS_CHANGE>"
+    )
+    path = agy_transcript(home, "conv-outer-tag", [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-01-01T12:00:00Z", "content": raw},
+    ])
+    session = parse_agy(path)
+    assert len(session.events) == 1
+    assert session.events[0].text == prompt
+
+
+def test_agy_skips_symlinked_dirs_and_transcripts(tmp_path):
+    home = tmp_path / "agy"
+    outside = tmp_path / "outside"
+    outside_file = outside / "secret.jsonl"
+    outside.mkdir()
+    outside_file.write_text(json.dumps(user_step(0, "outside secret text")) + "\n", encoding="utf-8")
+
+    # Real conversation
+    agy_transcript(home, "conv-real", [user_step(0, "inside real conversation")])
+
+    # Symlinked conversation directory
+    (home / "brain" / "conv-symdir").symlink_to(outside, target_is_directory=True)
+
+    # Symlinked transcript_full.jsonl inside a real conversation dir
+    sym_logs = home / "brain" / "conv-symfile" / ".system_generated" / "logs"
+    sym_logs.mkdir(parents=True)
+    (sym_logs / "transcript_full.jsonl").symlink_to(outside_file)
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        res = capture_home(catalog, home, "device", source="agy")
+        assert res["discovered"] == 1
+        assert res["counts"] == {"captured": 1}
+        assert not catalog.search(SearchQuery("outside"))["results"]
+        assert catalog.search(SearchQuery("inside"))["results"]
+
+
+def test_agy_absent_vs_empty_summary_db_does_not_recapture_and_batches_reads(tmp_path, monkeypatch):
+    from session_search.capture.parsers import agy as agy_mod
+
+    home = tmp_path / "agy"
+    for i in range(5):
+        agy_transcript(home, f"conv-batch-{i}", [user_step(0, f"batch topic {i}")])
+
+    calls = []
+    real_batch = agy_mod.read_agy_summary_metadata_batch
+
+    def tracked_batch(agy_home, ids):
+        calls.append(list(ids))
+        return real_batch(agy_home, ids)
+
+    monkeypatch.setattr(agy_mod, "read_agy_summary_metadata_batch", tracked_batch)
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 5}
+        assert len(calls) == 1
+        assert len(calls[0]) == 5
+
+        # Creating an empty summaries DB (with no rows for these conversations) must not trigger recaptures.
+        create_summaries_db(home, rows=[])
+        calls.clear()
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"unchanged": 5}
+        assert len(calls) == 1
+
+
+def test_agy_deferrals_surface_through_capture_status(tmp_path):
+    config = tmp_path / "providers.toml"
+    config.write_text("[providers.agy]\ncapture_enabled = true\n[providers.hermes]\ncapture_enabled = false\n")
+    home = tmp_path / "agy"
+    inc = home / "brain" / "conv-inc" / ".system_generated" / "logs" / "transcript_full.jsonl"
+    inc.parent.mkdir(parents=True)
+    inc.write_text('{"step_index":0', encoding="utf-8")
+
+    root = tmp_path / "local"
+    sync_once(root, tmp_path / "absent", "device", agy_home=home, providers_config=config,
+              max_bytes=100000, reserve_bytes=0)
+    status = capture_status(root)["providers"]["agy"]
+    assert status["status"] == "partial"
+    assert status["counts"] == {"deferred": 1}
+    assert status["deferrals"] == {"incomplete_transcript": 1}
+
+    # Verify locked summary DB deferral reason also surfaces in status.
+    db_path = create_summaries_db(home, rows=[])
+    locker = sqlite3.connect(db_path, timeout=0.25)
+    try:
+        locker.execute("BEGIN EXCLUSIVE")
+        sync_once(root, tmp_path / "absent", "device", agy_home=home, providers_config=config,
+                  max_bytes=100000, reserve_bytes=0)
+    finally:
+        locker.rollback()
+        locker.close()
+    locked_status = capture_status(root)["providers"]["agy"]
+    assert locked_status["deferrals"] == {"summary_unavailable": 1}
