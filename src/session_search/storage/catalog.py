@@ -272,9 +272,13 @@ class Catalog:
                     (*checkpoint, session.session_id, revision),
                 )
             if raw:
-                self.db.execute("INSERT OR IGNORE INTO raw_sources VALUES (?,?,?,?,?,?)",
-                                (session.session_id, revision, raw["digest"], raw["size"],
-                                 raw["path"], raw["fingerprint"]))
+                self.db.execute(
+                    "INSERT INTO raw_sources VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(session_id,revision,digest,path) "
+                    "DO UPDATE SET fingerprint=excluded.fingerprint",
+                    (session.session_id, revision, raw["digest"], raw["size"],
+                     raw["path"], raw["fingerprint"]),
+                )
             self.bump_publication()
         return {"session_id": session.session_id, "revision": revision, "duplicate": bool(existing)}
 

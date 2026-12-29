@@ -26,10 +26,19 @@ _TRAILING_META_RE = re.compile(
     r"<(?P<tag>ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>.*?</(?P=tag)>",
     flags=re.DOTALL,
 )
-_SENSITIVE_KEY_RE = re.compile(
-    r"(?i)^(?:pass|authorization|[A-Za-z0-9_.-]*(?:"
+_SENSITIVE_KEY_PATTERN = (
+    r"(?:pass|authorization|[A-Za-z0-9_.-]*(?:"
     r"api[_-]?key|access[_-]?key|auth[_-]?token|refresh[_-]?token|"
-    r"client[_-]?secret|private[_-]?key|password|passwd|secret|token))$"
+    r"client[_-]?secret|private[_-]?key|password|passwd|secret|token))"
+)
+_SENSITIVE_KEY_RE = re.compile(rf"(?i)^{_SENSITIVE_KEY_PATTERN}$")
+_JSON_SENSITIVE_PAIR_RE = re.compile(
+    rf'(?i)(?P<prefix>"{_SENSITIVE_KEY_PATTERN}"\s*:\s*)'
+    r'(?P<value>"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)'
+)
+_ENV_PLACEHOLDER_RE = re.compile(
+    r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+?][^}]*)?\}|"
+    r"<[A-Za-z0-9_.-]+>|\[[A-Za-z0-9_.-]+\])$"
 )
 _SAFE_SECRET_VALUES = {
     "", "none", "null", "true", "false", "unknown", "example", "dummy",
@@ -55,6 +64,16 @@ def _decode_tool_arg(value):
     return value
 
 
+def _is_safe_secret_placeholder(text: str) -> bool:
+    stripped = text.strip()
+    normalized = stripped.casefold()
+    return (
+        normalized in _SAFE_SECRET_VALUES
+        or REDACTION_MARKER.casefold() in normalized
+        or bool(_ENV_PLACEHOLDER_RE.fullmatch(stripped))
+    )
+
+
 def _redact_sensitive_leaf(value):
     if value is None or isinstance(value, bool):
         return value
@@ -62,15 +81,30 @@ def _redact_sensitive_leaf(value):
         return {str(k): _redact_sensitive_leaf(_decode_tool_arg(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [_redact_sensitive_leaf(_decode_tool_arg(item)) for item in value]
-    text = str(value)
-    normalized = text.strip().casefold()
-    if (
-        normalized in _SAFE_SECRET_VALUES
-        or REDACTION_MARKER.casefold() in normalized
-        or text.startswith(("$", "${", "<", "["))
-    ):
+    if _is_safe_secret_placeholder(str(value)):
         return value
     return REDACTION_MARKER
+
+
+def _redact_json_pairs_in_text(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        raw = match.group("value")
+        if raw.startswith('"'):
+            try:
+                decoded = json.loads(raw)
+            except ValueError:
+                decoded = raw[1:-1]
+            if isinstance(decoded, str) and _is_safe_secret_placeholder(decoded):
+                return match.group(0)
+            return match.group("prefix") + json.dumps(REDACTION_MARKER)
+        return match.group("prefix") + json.dumps(REDACTION_MARKER)
+
+    for _ in range(4):
+        updated = _JSON_SENSITIVE_PAIR_RE.sub(replace, text)
+        if updated == text:
+            break
+        text = updated
+    return text
 
 
 def _redact_structured(value):
@@ -87,8 +121,20 @@ def _redact_structured(value):
     if isinstance(decoded, list):
         return [_redact_structured(item) for item in decoded]
     if isinstance(decoded, str):
-        return redact_sensitive_text(decoded)
+        return redact_sensitive_text(_redact_json_pairs_in_text(decoded))
     return decoded
+
+
+def _redact_tool_result_text(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            return json.dumps(_redact_structured(parsed), ensure_ascii=False, sort_keys=True)
+    return _redact_json_pairs_in_text(text)
 
 
 def _format_tool_call(call: dict) -> str:
@@ -144,12 +190,17 @@ def resolve_agy_location(
     return conv_id, agy_home
 
 
-def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> dict:
+def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> tuple[dict | None, str]:
+    """Read sanitized summary metadata, distinguishing absence from transient DB errors.
+
+    Returns ``(metadata, status)`` where ``status`` is one of ``"ok"``, ``"absent"``,
+    ``"locked"``, or ``"unreadable"``. Titles and project paths are redacted before return.
+    """
     if agy_home is None:
-        return {}
+        return {}, "absent"
     db_path = agy_home / "conversation_summaries.db"
     if not db_path.is_file():
-        return {}
+        return {}, "absent"
     try:
         conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
         try:
@@ -174,7 +225,7 @@ def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> di
                 if col in cols
             ]
             if not wanted or "conversation_id" not in cols:
-                return {}
+                return {}, "ok"
             row = conn.execute(
                 f"SELECT {', '.join(wanted)} FROM conversation_summaries WHERE conversation_id = ?",
                 (conversation_id,),
@@ -204,15 +255,22 @@ def read_agy_summary_metadata(agy_home: Path | None, conversation_id: str) -> di
             except (TypeError, ValueError):
                 depth_int = 0
             return {
-                "title": str(meta.get("title") or "").strip(),
-                "project": _project_from_workspace_uris(str(meta.get("workspace_uris") or "")),
+                "title": redact_sensitive_text(str(meta.get("title") or "").strip()),
+                "project": redact_sensitive_text(
+                    _project_from_workspace_uris(str(meta.get("workspace_uris") or ""))
+                ),
                 "parent_conversation_id": parent or None,
                 "is_subagent": bool(parent) or depth_int > 0,
-            }
+            }, "ok"
         finally:
             conn.close()
-    except (OSError, sqlite3.Error, ValueError, TypeError):
-        return {}
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT):
+            return None, "locked"
+        return None, "unreadable"
+    except (OSError, ValueError, TypeError):
+        return None, "unreadable"
 
 
 def parse_agy(
@@ -223,7 +281,11 @@ def parse_agy(
     metadata: dict | None = None,
 ) -> SessionRevision:
     conv_id, agy_home = resolve_agy_location(path, source_path, conversation_id)
-    meta = metadata if metadata is not None else read_agy_summary_metadata(agy_home, conv_id)
+    if metadata is not None:
+        meta = metadata
+    else:
+        loaded, _ = read_agy_summary_metadata(agy_home, conv_id)
+        meta = loaded or {}
 
     events: list[Event] = []
     seen_keys: set[str] = set()
@@ -313,10 +375,10 @@ def parse_agy(
                 parts: list[str] = []
                 content = optional_str(record, "content")
                 if content.strip():
-                    parts.append(content)
+                    parts.append(_redact_tool_result_text(content))
                 error = optional_str(record, "error")
                 if error.strip() and error.strip() not in content:
-                    parts.append(f"Error: {error.strip()}")
+                    parts.append(f"Error: {_redact_tool_result_text(error.strip())}")
                 if parts:
                     emit(
                         f"{step_key}:tool_result",

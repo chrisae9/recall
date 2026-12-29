@@ -121,9 +121,17 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
     if source == "agy":
         from session_search.capture.parsers.agy import read_agy_summary_metadata, resolve_agy_location
         conv_id, agy_home = resolve_agy_location(path)
-        agy_meta = read_agy_summary_metadata(agy_home, conv_id)
         checkpoint_key = f"agy:{conv_id}"
-        before = canonical_json({"file": before_file, "path": str(path), "meta": agy_meta})
+        previous_checkpoint = catalog.fingerprint(checkpoint_key)
+        agy_meta, meta_status = read_agy_summary_metadata(agy_home, conv_id)
+        if agy_meta is None:
+            # Never strip previously captured parent/project metadata during a
+            # summary DB outage, and defer transient locks on first capture too.
+            if meta_status == "locked" or previous_checkpoint is not None:
+                return {"status": "deferred", "reason": "summary_unavailable", "retryable": True}
+            agy_meta = {}
+        meta_digest = digest(canonical_json(agy_meta).encode())
+        before = canonical_json({"file": before_file, "path": str(path), "meta_digest": meta_digest})
     else:
         before = before_file
     if not force and catalog.fingerprint(checkpoint_key) == before:
@@ -145,7 +153,8 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
         if fingerprint(path) != before_file:
             return {"status": "changed_during_read", "retryable": True}
         if source == "agy" and complete_bytes == 0:
-            return {"status": "deferred", "reason": "incomplete_transcript", "retryable": True}
+            return {"status": "deferred", "reason": "incomplete_transcript", "retryable": True,
+                    "scanned_bytes": source_bytes}
         cache = next_checkpoint = None
         parse_work = {"mode": "full", "reused_events": 0}
         if source == "pi":
@@ -154,6 +163,9 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
         elif source == "agy":
             from session_search.capture.parsers.agy import parse_agy
             session = parse_agy(snapshot, source_path=path, metadata=agy_meta)
+            if not session.events:
+                return {"status": "deferred", "reason": "incomplete_transcript", "retryable": True,
+                        "scanned_bytes": source_bytes}
         elif source != "codex":
             raise ValueError("unsupported capture source")
         elif incremental:
@@ -239,6 +251,8 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
                                   max_bytes=None if max_bytes is None else max(0, max_bytes - admitted_bytes))
             if result["status"] not in {"unchanged", "deferred"}:
                 admitted_bytes += result.get("source_bytes", attempt_bytes)
+            elif result.get("scanned_bytes"):
+                admitted_bytes += result["scanned_bytes"]
             if "parser" in result:
                 parsed = result["parser"]
                 parser_counts[parsed["mode"]] += 1

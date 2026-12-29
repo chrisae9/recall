@@ -660,3 +660,142 @@ def test_mcp_rejects_agy_exclusion_overflow_instead_of_silently_dropping(tmp_pat
         assert {r["citation"]["session_id"] for r in data["results"]} == {"agy:conv-other"}
 
     asyncio.run(run())
+
+
+def test_agy_redacts_json_tool_results_and_dollar_prefixed_secrets(tmp_path):
+    home = tmp_path / "agy"
+    path = agy_transcript(home, "conv-json-secrets", [
+        planner_step(
+            0,
+            tool_calls=[{
+                "name": "deploy",
+                "args": {
+                    "password": "$synthetic!secret123",
+                    "api_key": "<secret>trailing",
+                    "token": "[secret]suffix",
+                    "safe_env": "${DEPLOY_TOKEN}",
+                    "safe_tag": "<API_KEY>",
+                },
+            }],
+        ),
+        generic_step(
+            1,
+            json.dumps({
+                "status": "ok",
+                "credentials": {"api_key": "synthetic-result-abc", "nested": json.dumps({"password": "nested-res-pw"})},
+            }),
+        ),
+        generic_step(
+            2,
+            'Created At: now\nCompleted At: now\n{"auth_token": "mixed-stdout-secret-999", "ok": true}',
+        ),
+    ])
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_file(catalog, path, "device", source="agy")["status"] == "captured"
+        for leaked in (
+            "$synthetic!secret123",
+            "<secret>trailing",
+            "[secret]suffix",
+            "synthetic-result-abc",
+            "nested-res-pw",
+            "mixed-stdout-secret-999",
+        ):
+            assert catalog.search(SearchQuery(leaked, literal=True))["results"] == []
+        assert catalog.search(SearchQuery("${DEPLOY_TOKEN}", literal=True))["results"]
+        assert catalog.search(SearchQuery("<API_KEY>", literal=True))["results"]
+
+
+def test_agy_preserves_subagent_metadata_during_summary_db_lock_and_hides_raw_meta_in_checkpoints(tmp_path):
+    home = tmp_path / "agy"
+    db_path = create_summaries_db(
+        home,
+        rows=[
+            ("parent-lock", "Title with token=synthetic-metadata-abc", '["file:///work/secret-proj"]', "", "", 0, 0),
+            ("child-lock", "Child title", '["file:///work/secret-proj"]', "", "parent-lock", 1, 1),
+        ],
+    )
+    agy_transcript(home, "parent-lock", [user_step(0, "shared locked topic")])
+    agy_transcript(home, "child-lock", [user_step(0, "shared locked topic")])
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 2}
+        # Raw unredacted title/project must never appear in checkpoints table.
+        cp_rows = [r[0] for r in catalog.db.execute("SELECT fingerprint FROM checkpoints")]
+        assert all("synthetic-metadata-abc" not in row and "secret-proj" not in row for row in cp_rows)
+
+        # Hold an exclusive write lock on conversation_summaries.db.
+        locker = sqlite3.connect(db_path, timeout=0.25)
+        try:
+            locker.execute("BEGIN EXCLUSIVE")
+            locked_res = capture_home(catalog, home, "device", source="agy")
+            assert locked_res["status"] == "partial"
+            assert locked_res["counts"] == {"deferred": 2}
+            # Child must remain excluded under parent's filter during the lock outage.
+            hits = catalog.search(
+                SearchQuery("locked", exclude_sessions=("agy:parent-lock",), include_subagents=True)
+            )
+            assert hits["results"] == []
+        finally:
+            locker.rollback()
+            locker.close()
+
+        # Once unlocked, unchanged sessions stay unchanged.
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"unchanged": 2}
+
+
+def test_agy_defers_no_evidence_transcripts_and_charges_byte_budget(tmp_path):
+    home = tmp_path / "agy"
+    agy_transcript(home, "conv-usable", [user_step(0, "compact evidence preserved")],
+                   filename="transcript.jsonl")
+    full = home / "brain" / "conv-usable" / ".system_generated" / "logs" / "transcript_full.jsonl"
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_home(catalog, home, "device", source="agy")["counts"] == {"captured": 1}
+
+        # Blank newline, unknown step, or thinking-only record must defer without wiping head.
+        for payload in (
+            "\n",
+            json.dumps({"step_index": 0, "type": "UNKNOWN_ONLY", "content": "ignored"}) + "\n",
+            json.dumps(planner_step(0, thinking="private thought only")) + "\n",
+        ):
+            full.write_text(payload, encoding="utf-8")
+            res = capture_home(catalog, home, "device", source="agy")
+            assert res["status"] == "partial"
+            assert res["counts"] == {"deferred": 1}
+            assert catalog.search(SearchQuery("preserved"))["results"]
+
+    # Post-read incomplete deferrals must charge admitted_source_bytes against max_bytes.
+    budget_home = tmp_path / "agy-budget"
+    for i in range(4):
+        p = budget_home / "brain" / f"conv-inc-{i}" / ".system_generated" / "logs" / "transcript_full.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('{"step_index":0,"type":"USER_INPUT","content":"' + ("x" * 10000), encoding="utf-8")
+    agy_transcript(budget_home, "conv-z-valid", [user_step(0, "should wait for next budget")])
+
+    with Catalog(tmp_path / "budget-catalog") as catalog:
+        res = capture_home(catalog, budget_home, "device", source="agy", max_bytes=10100)
+        assert res["status"] == "partial"
+        assert res["counts"] == {"deferred": 5}
+        assert 10000 <= res["admitted_source_bytes"] <= 10100
+        assert not catalog.search(SearchQuery("budget"))["results"]
+
+
+def test_agy_touch_timestamp_only_with_archive_raw_settles_to_unchanged(tmp_path):
+    home = tmp_path / "agy"
+    path = agy_transcript(home, "conv-touch", [user_step(0, "stable archived transcript")])
+
+    with Catalog(tmp_path / "catalog") as catalog:
+        assert capture_file(catalog, path, "device", archive_raw=True, source="agy")["status"] == "captured"
+        assert capture_file(catalog, path, "device", archive_raw=True, source="agy")["status"] == "unchanged"
+
+        # Timestamp-only touch changes mtime without altering bytes.
+        st = path.stat()
+        os.utime(path, (st.st_atime + 10, st.st_mtime + 10))
+        assert capture_file(catalog, path, "device", archive_raw=True, source="agy")["status"] == "captured"
+
+        pub_before = catalog.publication()
+        receipts_before = catalog.db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]
+        assert capture_file(catalog, path, "device", archive_raw=True, source="agy")["status"] == "unchanged"
+        assert catalog.publication() == pub_before
+        assert catalog.db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == receipts_before
