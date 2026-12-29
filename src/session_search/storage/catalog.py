@@ -272,9 +272,13 @@ class Catalog:
                     (*checkpoint, session.session_id, revision),
                 )
             if raw:
-                self.db.execute("INSERT OR IGNORE INTO raw_sources VALUES (?,?,?,?,?,?)",
-                                (session.session_id, revision, raw["digest"], raw["size"],
-                                 raw["path"], raw["fingerprint"]))
+                self.db.execute(
+                    "INSERT INTO raw_sources VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(session_id,revision,digest,path) "
+                    "DO UPDATE SET fingerprint=excluded.fingerprint",
+                    (session.session_id, revision, raw["digest"], raw["size"],
+                     raw["path"], raw["fingerprint"]),
+                )
             self.bump_publication()
         return {"session_id": session.session_id, "revision": revision, "duplicate": bool(existing)}
 
@@ -312,7 +316,7 @@ class Catalog:
                                (path, fingerprint)).fetchone() is not None
 
     def source_defaults(self):
-        defaults = {"pi": True, "pi-legacy": True, "hermes": True}
+        defaults = {"pi": True, "pi-legacy": True, "hermes": True, "agy": True}
         if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='source_defaults'").fetchone():
             defaults.update({("pi-legacy" if r[0] == "pi-dev" else r[0]): bool(r[1])
                              for r in self.db.execute(

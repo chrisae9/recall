@@ -115,9 +115,27 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
                  reserve_bytes: int = 64 * 1024 * 1024, max_bytes: int | None = None,
                  source: str = "codex") -> dict:
     path = path.resolve()
-    before = fingerprint(path)
-    if not force and catalog.fingerprint(str(path)) == before:
-        if not archive_raw or catalog.has_raw(str(path), before):
+    before_file = fingerprint(path)
+    checkpoint_key = str(path)
+    agy_meta = None
+    if source == "agy":
+        from session_search.capture.parsers.agy import read_agy_summary_metadata, resolve_agy_location
+        conv_id, agy_home = resolve_agy_location(path)
+        checkpoint_key = f"agy:{conv_id}"
+        previous_checkpoint = catalog.fingerprint(checkpoint_key)
+        agy_meta, meta_status = read_agy_summary_metadata(agy_home, conv_id)
+        if agy_meta is None:
+            # Never strip previously captured parent/project metadata during a
+            # summary DB outage, and defer transient locks on first capture too.
+            if meta_status == "locked" or previous_checkpoint is not None:
+                return {"status": "deferred", "reason": "summary_unavailable", "retryable": True}
+            agy_meta = {}
+        meta_digest = digest(canonical_json(agy_meta).encode())
+        before = canonical_json({"file": before_file, "path": str(path), "meta_digest": meta_digest})
+    else:
+        before = before_file
+    if not force and catalog.fingerprint(checkpoint_key) == before:
+        if not archive_raw or catalog.has_raw(str(path), before_file):
             return {"status": "unchanged"}
     source_bytes = path.stat().st_size
     if max_bytes is not None and source_bytes > max_bytes:
@@ -132,13 +150,22 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=catalog.root) as staging:
         snapshot = Path(staging) / path.name
         complete_bytes, partial_tail = copy_complete_records(path, snapshot)
-        if fingerprint(path) != before:
+        if fingerprint(path) != before_file:
             return {"status": "changed_during_read", "retryable": True}
+        if source == "agy" and complete_bytes == 0:
+            return {"status": "deferred", "reason": "incomplete_transcript", "retryable": True,
+                    "scanned_bytes": source_bytes}
         cache = next_checkpoint = None
         parse_work = {"mode": "full", "reused_events": 0}
         if source == "pi":
             from session_search.capture.parsers.pi import parse_pi
             session = parse_pi(snapshot)
+        elif source == "agy":
+            from session_search.capture.parsers.agy import parse_agy
+            session = parse_agy(snapshot, source_path=path, metadata=agy_meta)
+            if not session.events:
+                return {"status": "deferred", "reason": "incomplete_transcript", "retryable": True,
+                        "scanned_bytes": source_bytes}
         elif source != "codex":
             raise ValueError("unsupported capture source")
         elif incremental:
@@ -159,13 +186,19 @@ def _capture_file(catalog: Catalog, path: Path, producer: str, *, archive_raw: b
                 archived = ObjectStore(catalog.root).put(path, chunked=chunk_raw)
             except SourceChangedError:
                 return {"status": "changed_during_read", "retryable": True}
-            raw = {**archived, "path": str(path), "fingerprint": before}
-            if fingerprint(path) != before:
+            raw = {**archived, "path": str(path), "fingerprint": before_file}
+            if fingerprint(path) != before_file:
                 return {"status": "changed_during_read", "retryable": True}
+        request_id = (
+            uuid.uuid4().hex
+            if source == "agy"
+            else digest(f"{producer}:{path}:{before}:raw={archive_raw}".encode())
+        )
+        ingest_options = {"reactivate": True} if source == "agy" and isinstance(catalog, Catalog) else {}
         receipt = catalog.ingest(
-            session, producer=producer, request_id=digest(
-                f"{producer}:{path}:{before}:raw={archive_raw}".encode()
-            ), checkpoint=(str(path), before), **({"raw": raw} if raw else {}),
+            session, producer=producer, request_id=request_id,
+            checkpoint=(checkpoint_key, before), **({"raw": raw} if raw else {}),
+            **ingest_options,
         )
         if cache is not None:
             parse_work["checkpoint_saved"] = cache.save(path, next_checkpoint)
@@ -186,12 +219,26 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
     files = {}
     accessible_roots = 0
     errors = []
-    for name in (("sessions",) if source == "pi" else ("archived_sessions", "sessions")):
-        directory = home / name
+    if source == "agy":
+        directory = home / "brain"
         if directory.exists():
             accessible_roots += 1
-            for path in directory.rglob("*.jsonl"):
-                files[str(path) if source == "pi" else _session_id_from_path(path)] = path
+            for conv_dir in sorted(directory.iterdir()):
+                if not conv_dir.is_dir():
+                    continue
+                logs_dir = conv_dir / ".system_generated" / "logs"
+                candidate = logs_dir / "transcript_full.jsonl"
+                if not candidate.is_file():
+                    candidate = logs_dir / "transcript.jsonl"
+                if candidate.is_file():
+                    files[conv_dir.name] = candidate
+    else:
+        for name in (("sessions",) if source == "pi" else ("archived_sessions", "sessions")):
+            directory = home / name
+            if directory.exists():
+                accessible_roots += 1
+                for path in directory.rglob("*.jsonl"):
+                    files[str(path) if source == "pi" else _session_id_from_path(path)] = path
     counts: dict[str, int] = {}
     admitted_bytes = 0
     parser_counts = {"full": 0, "incremental": 0, "reused_events": 0, "checkpoints_saved": 0}
@@ -204,6 +251,8 @@ def capture_home(catalog: Catalog, home: Path, producer: str, *, archive_raw: bo
                                   max_bytes=None if max_bytes is None else max(0, max_bytes - admitted_bytes))
             if result["status"] not in {"unchanged", "deferred"}:
                 admitted_bytes += result.get("source_bytes", attempt_bytes)
+            elif result.get("scanned_bytes"):
+                admitted_bytes += result["scanned_bytes"]
             if "parser" in result:
                 parsed = result["parser"]
                 parser_counts[parsed["mode"]] += 1
@@ -320,7 +369,7 @@ def capture_hermes(catalog, inputs, producer, *, max_bytes=None,
 
 
 def capture_providers(catalog, home, producer, *, pi_home=None, hermes_dbs=None,
-                      providers_config=None, **options):
+                      agy_home=None, providers_config=None, **options):
     from session_search.core.providers import load_providers
     settings = load_providers(providers_config)
     inputs = hermes_inputs(settings, hermes_dbs)
@@ -329,7 +378,12 @@ def capture_providers(catalog, home, producer, *, pi_home=None, hermes_dbs=None,
         return capture_home(catalog, home, producer, **options)
     remaining = options.pop("max_bytes", None)
     results = {}
-    for source, directory in (("codex", home), ("pi", pi_home or Path.home() / ".pi/agent")):
+    default_agy = Path(os.environ.get("AGY_HOME") or Path.home() / ".gemini/antigravity-cli").expanduser()
+    for source, directory in (
+        ("codex", home),
+        ("pi", pi_home or Path.home() / ".pi/agent"),
+        ("agy", agy_home or default_agy),
+    ):
         if not settings.get(source, {}).get("capture_enabled", False):
             results[source] = {"status": "disabled"}
             continue

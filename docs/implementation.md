@@ -4,6 +4,7 @@ This checklist records delivered behavior, separately from the target architectu
 
 - [x] Standalone Python package and optional dependency groups.
 - [x] Opt-in Pi v3 capture with separate capture/search defaults, shared retrieval filters, and replicated search policy; see [session providers](usage.md#session-providers).
+- [x] Opt-in Antigravity (`agy`) transcript capture with `conversation_summaries.db` metadata enrichment, thread-tree exclusion, and shared provider policy; see [Antigravity capture](usage.md#antigravity-agy-capture).
 - [x] Codex parser extraction with existing regression fixtures.
 - [x] Streaming ownership scan and response parsing without retaining ignored raw payloads.
 - [x] Bounded byte staging of complete records, including large partial tails, with strict validation during parsing.

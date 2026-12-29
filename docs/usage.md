@@ -25,7 +25,7 @@ the destination outside the checkout. Replace the example paths before running:
 
 Capture defaults to the configured Codex home; `--codex-home` selects a different source. It reads completed JSONL records, preserves a partial tail for a later scan, and never deletes history when a source file disappears. Ownership metadata and response records are scanned in separate passes so ignored raw payloads do not accumulate in memory. Changed files are still reparsed; unchanged files are skipped.
 
-Pass the returned citation objects unchanged to `context` as a JSON array. Search excludes the active Codex thread tree when `CODEX_THREAD_ID` is available. `--literal` bypasses embeddings; role, project, session, producer, and time filters remain strict.
+Pass the returned citation objects unchanged to `context` as a JSON array. Search excludes the active Codex thread tree when `CODEX_THREAD_ID` is available, or the active Antigravity conversation tree when `ANTIGRAVITY_CONVERSATION_ID` is available. `--literal` bypasses embeddings; role, project, session, producer, and time filters remain strict.
 
 Add `--archive-raw` only when you want exact raw files retained. They may contain
 material omitted or redacted from search. Acknowledgement reclaims the client's
@@ -81,7 +81,7 @@ its result; an old successful run does not establish current capture freshness.
 
 Launch `.venv/bin/recall --data-dir demo-state/local mcp` as a stdio MCP server. It exposes only `search`, `context`, and `status`; capture and administrative maintenance are separate CLI operations. The MCP adapter returns one bounded text payload per tool call to avoid duplicating evidence in structured and text outputs.
 
-The MCP extra uses the Python SDK 2.3 release line. Stdio clients may use
+The MCP extra uses the Python SDK 2.4 release line. Stdio clients may use
 modern `server/discover` or legacy `initialize`. Keep automatic negotiation
 enabled. The offline test runs both handshakes independently and checks all
 three read-only tools, response encoding and immutable citation expansion.
@@ -89,8 +89,10 @@ Existing clients need to reconnect after an upgrade. No catalog migration
 or network transport change is required.
 
 Pass the calling thread ID as `current_session_id` on MCP searches. It takes
-precedence over `CODEX_THREAD_ID` in the server environment, which a shared host
-may omit or retain from another thread. The response reports
+precedence over `CODEX_THREAD_ID` and `ANTIGRAVITY_CONVERSATION_ID` in the server
+environment, which a shared host may omit or retain from another thread. Bare
+Antigravity conversation IDs passed via `current_session_id` also exclude the
+corresponding `agy:<id>` session and its subagents. The response reports
 `current_thread_exclusion`: `applied`, `unknown`, or `disabled_by_request`.
 `include_current_session` disables automatic exclusion; explicit
 `exclude_sessions` filters still apply. Never pin one conversation's ID in shared
@@ -101,6 +103,14 @@ store:
 
 ```sh
 codex mcp add recall -- /absolute/path/recall \
+  --data-dir /absolute/path/store mcp
+```
+
+For Antigravity (`agy`), register the same stdio command with the CLI (writes
+`~/.gemini/config/mcp_config.json`):
+
+```sh
+agy mcp add recall -- /absolute/path/recall \
   --data-dir /absolute/path/store mcp
 ```
 
@@ -436,12 +446,18 @@ search_by_default = true
 [providers.hermes]
 capture_enabled = true
 search_by_default = true
+
+[providers.agy]
+capture_enabled = true
+search_by_default = true
 ```
 
 Without a provider config, Codex and Hermes capture are enabled. With a config,
-Hermes stays enabled unless explicitly disabled; Codex and Pi require
-`capture_enabled = true`. `--pi-home` selects the Pi agent
+Hermes stays enabled unless explicitly disabled; Codex, Pi, and Antigravity (`agy`)
+require `capture_enabled = true`. `--pi-home` selects the Pi agent
 directory containing `sessions`; its default is the user's `.pi/agent` directory.
+`--agy-home` selects the Antigravity data directory containing `brain`; its default
+is `AGY_HOME` or the user's `.gemini/antigravity-cli` directory.
 Enabled sources share the sync byte budget, upload queue, and retry behavior. The sync
 receipt reports counts and errors for each provider. Disabling capture preserves
 previously indexed history.
@@ -515,6 +531,31 @@ Captured Hermes sessions appear in ordinary searches by default. Apply
 `search_by_default = false` on the primary to exclude them from ordinary
 queries. Explicit Hermes searches and existing citations still work. To stop
 new capture, disable it on the producer; existing evidence is retained.
+
+
+### Antigravity (`agy`) capture
+
+Antigravity capture is opt-in via `[providers.agy]` with `capture_enabled = true`.
+It scans `brain/<conversation-id>/.system_generated/logs/` under `--agy-home`
+(defaulting to `AGY_HOME` or the user's `.gemini/antigravity-cli` directory),
+preferring `transcript_full.jsonl` over `transcript.jsonl` so large turns are
+not truncated.
+
+User messages unwrap `<USER_REQUEST>` envelopes and strip trailing host
+metadata tags. Assistant replies exclude `thinking` blocks while preserving
+visible text, tool calls, and bounded redacted tool results; `SYSTEM_MESSAGE`
+records are indexed as `context`. When `conversation_summaries.db` is present
+alongside `brain/`, capture enriches session titles, workspace project paths,
+and subagent parent links via short read-only SQLite reads; missing or locked
+summary databases do not block transcript capture.
+
+Captured Antigravity sessions use `agy:<conversation-id>` identities and appear
+in ordinary searches by default. Apply `search_by_default = false` on the
+primary to exclude them from ordinary queries, or pass `--source agy` /
+`sources=["agy"]` to target them explicitly. Existing immutable citations remain
+valid across updates and source deletion. Raw archival (`--archive-raw` /
+`--chunk-raw`) is supported using the same complete-record staging as Codex and
+Pi; Antigravity files are never candidates for Codex offload.
 
 
 ### Pi sessions without saved history
