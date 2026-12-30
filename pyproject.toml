@@ -19,8 +19,8 @@ session-search = "session_search.interfaces.cli:main"
 "docs/provenance.md" = "session_search/PROVENANCE.md"
 
 [project.optional-dependencies]
-server = ["fastapi>=0.168.3", "uvicorn>=0.58.0"]
-mcp = ["mcp>=2.4.0,<2.5"]
+server = ["fastapi>=0.168.5", "uvicorn>=0.58.0"]
+mcp = ["mcp>=2.4.1,<2.5"]
 embeddings = ["numpy>=1.26"]
 local = ["llama-cpp-python>=0.3.38", "numpy>=1.26"]
 
